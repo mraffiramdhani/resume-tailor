@@ -18,13 +18,24 @@ from .tailoring import (
 Log = Callable[[str], None]
 
 
-def run(llm: LLM, *, jd_url: str = "", jd_text: str = "", website: str = "", skip_research: bool = False,
+UNKNOWN_COMPANIES = {"", "unknown", "n/a", "none", "company", "the company"}
+
+
+def run(llm: LLM, *, jd_url: str = "", jd_text: str = "", website: str = "", company: str = "",
+        skip_research: bool = False,
         deep_review: bool = True, instructions: str = "", profile: Profile | None = None,
         review_llm: LLM | None = None, log: Log = print) -> Path:
     profile = profile or load_profile()
 
     log(f"[1/6] Parsing job posting with {llm}...")
     jd, raw = parse_job(llm, url=jd_url, text=jd_text)
+    if company:
+        jd.company = company
+    elif jd.company.strip().lower() in UNKNOWN_COMPANIES:
+        jd.company = "unknown"
+        if not skip_research:
+            skip_research = True
+            log("      ! no company name in the posting - web research skipped (use --company / the Company field)")
     folder = store.new_folder(jd.company, jd.title)
     store.save(folder, "jd_raw.txt", raw)
     store.save(folder, "jd.json", jd)

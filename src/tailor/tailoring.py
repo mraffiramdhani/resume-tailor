@@ -146,6 +146,12 @@ def rule_checks(profile: Profile, out: TailorOutput | None, resume: ResumeDoc, l
         for i, b in enumerate(e.bullets, 1):
             loc = f"resume > {e.subheading or e.heading} > bullet {i}"
             src = bullets.get(b.source_id)
+            if src is None:
+                issues.append(ReviewIssue(
+                    severity="info", location=loc,
+                    message="Hand-written bullet (no profile source) - cannot be auto-checked."))
+                if not unsupported_terms(b.text, corpus + " " + (research.model_dump_json().lower() if research else "")):
+                    continue
             if src:
                 extra = numbers_in(b.text) - numbers_in(src[1].text)
                 if extra:
@@ -192,31 +198,80 @@ def llm_review(llm: LLM, profile: Profile, jd: JobPosting, resume: ResumeDoc, le
     return structured(llm, prompts.REVIEW, user, Review, temperature=0).issues
 
 
+STOPWORDS = set("""the and with for our you your will would can a an of to in on or as be is are was were that this
+these those their them they we us it its at from by using use used strong experience years year plus nice
+have has had include including work working role team teams able ability deep good great solid hands proven
+etc must should ideally preferred required requirements responsibilities you'll we're candidate someone
+who what when where why how more most other others new well both each any all not no if then than while
+about across also just like make making take taking get""".split())
+
+
+def _terms(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9+#.]{3,}", text.lower()) if w not in STOPWORDS}
+
+
+def _match(requirement: str, resume_text: str, corpus: str) -> tuple[str, float, list[str]]:
+    """Requirements are sentences, so score by how much of their vocabulary the resume covers."""
+    terms = _terms(requirement)
+    if not terms:
+        t = requirement.lower().strip()
+        hit = t in resume_text
+        return ("covered" if hit else "gap"), 1.0 if hit else 0.0, []
+    found = sorted(t for t in terms if t in resume_text)
+    frac = len(found) / len(terms)
+    if frac >= 0.6:
+        return "covered", frac, found
+    if frac >= 0.3 or any(t in corpus for t in terms):
+        return "partial", frac, found
+    return "gap", frac, found
+
+
 def match_report(profile: Profile, jd: JobPosting, resume: ResumeDoc) -> tuple[str, float]:
     text = resume.plain_text().lower()
     corpus = profile.all_text().lower()
 
-    def status(term: str) -> str:
+    def kw_status(term: str) -> str:
         t = term.lower()
         if t in text:
             return "covered"
         return "in profile, not in resume" if t in corpus else "gap"
 
     lines = [f"# Match report - {jd.title} @ {jd.company}\n"]
-    must = [(t, status(t)) for t in jd.must_have]
-    covered = sum(1 for _, s in must if s == "covered")
-    score = covered / len(must) * 100 if must else 100.0
-    kw = [(t, status(t)) for t in dict.fromkeys(jd.keywords)]
-    kw_cov = sum(1 for _, s in kw if s == "covered")
-    lines.append(f"**Must-have literal coverage:** {covered}/{len(must)} ({score:.0f}%)  ")
-    lines.append(f"**ATS keyword coverage:** {kw_cov}/{len(kw)}\n")
-    lines.append("_Literal matching is strict; long requirement sentences rarely match verbatim._\n")
-    for title, rows in (("Must have", must), ("Nice to have", [(t, status(t)) for t in jd.nice_to_have]),
-                        ("ATS keywords", kw)):
-        lines.append(f"## {title}\n| Item | Status |\n|---|---|")
-        icon = {"covered": "OK", "in profile, not in resume": "ADD?", "gap": "GAP"}
-        lines += [f"| {t} | {icon[s]} {s} |" for t, s in rows] or ["| - | - |"]
+    must = [(t, _match(t, text, corpus)) for t in jd.must_have]
+    nice = [(t, _match(t, text, corpus)) for t in jd.nice_to_have]
+    kw = [(t, kw_status(t)) for t in dict.fromkeys(jd.keywords)]
+
+    covered = sum(1 for _, (st, _, _) in must if st == "covered")
+    partial = sum(1 for _, (st, _, _) in must if st == "partial")
+    score = ((covered + 0.5 * partial) / len(must) * 100) if must else 100.0
+    kw_cov = sum(1 for _, st in kw if st == "covered")
+
+    lines.append(f"**Must-have coverage:** {covered}/{len(must)} fully, {partial} partial -> **{score:.0f}%**  ")
+    lines.append(f"**ATS keywords in resume:** {kw_cov}/{len(kw)}\n")
+    lines.append("_Requirements are scored on how much of their wording your resume reflects._\n")
+
+    def table(title: str, rows: list) -> None:
+        lines.append(f"## {title}\n| Item | Status | Covered | Missing |\n|---|---|---|---|")
+        icon = {"covered": "OK", "partial": "PARTIAL", "in profile, not in resume": "ADD?",
+                "gap": "GAP", "not in resume": "ADD?"}
+        if not rows:
+            lines.append("| - | - | - | - |")
+        for item, data in rows:
+            if isinstance(data, tuple):
+                st, _, found = data
+                missing = sorted(_terms(item) - set(found))
+                shown = ("" if st == "covered" else
+                         f"{len(found)}/{len(_terms(item))}: {', '.join(missing[:8])}")
+            else:
+                st, shown = data, ""
+            lines.append(f"| {item} | {icon.get(st, st)} {st} | {', '.join(data[2]) if isinstance(data, tuple) else ''} | {shown} |")
         lines.append("")
+
+    table("Must have", must)
+    table("Nice to have", nice)
+    lines.append("## ATS keywords\n| Keyword | Status |\n|---|---|")
+    lines += [f"| {t} | {kw_status(t)} |" for t, _ in kw] or ["| - | - |"]
+    lines.append("")
     return "\n".join(lines), score
 
 

@@ -38,7 +38,6 @@ def login(provider: str = typer.Argument("gemini", help="gemini | claude")):
     if provider.lower().startswith("g"):
         from .llm.gemini_oauth import creds_file, login as google_login
 
-        
         creds = google_login(log=con.print)
         con.print(f"[green]Signed in as a Google account[/] ({creds_file()})")
     elif provider.lower().startswith("c"):
@@ -83,6 +82,7 @@ def init(resume: Path = typer.Argument(..., exists=True, help="Your resume PDF (
 def apply(job: str = typer.Argument("", help="Job posting URL (or omit and use --jd-file)"),
           jd_file: Optional[Path] = typer.Option(None, "--jd-file", "-f", exists=True, help="Job description text file"),
           website: str = typer.Option("", "--website", "-w", help="Company website (auto-detected if omitted)"),
+          company: str = typer.Option("", "--company", "-c", help="Company name if the posting omits it"),
           instructions: str = typer.Option("", "--note", "-n", help="Extra instructions, e.g. 'emphasise leadership'"),
           no_research: bool = typer.Option(False, "--no-research", help="Skip web research"),
           no_review: bool = typer.Option(False, "--no-review", help="Skip LLM review pass (rule checks still run)"),
@@ -95,7 +95,8 @@ def apply(job: str = typer.Argument("", help="Job posting URL (or omit and use -
         raise typer.Exit(1)
     llm = get_provider(provider, model)
     rev = get_provider(review_provider) if review_provider else None
-    folder = pipeline.run(llm, jd_url=job, jd_text=text, website=website, skip_research=no_research,
+    folder = pipeline.run(llm, jd_url=job, jd_text=text, website=website, company=company,
+                          skip_research=no_research,
                           deep_review=not no_review, instructions=instructions, review_llm=rev,
                           log=lambda m: con.print(m))
     con.print(Markdown((folder / "review.md").read_text(encoding="utf-8")))
@@ -125,11 +126,24 @@ def export(app_id: str = typer.Argument(..., help="Application folder (or unique
 @app.command("list")
 def list_cmd():
     """List tracked applications."""
-    t = Table("id", "company", "title", "status", "match %", "created")
-    for a in store.list_apps():
-        t.add_row(a["id"], a["company"] or "", a["title"] or "", a["status"] or "",
-                  f"{a['score']:.0f}" if a["score"] is not None else "", (a["created"] or "")[:10])
-    con.print(t)
+    apps = store.list_apps()
+    if not apps:
+        con.print("[dim]No applications yet - run `tailor apply <url>`.[/]")
+        return
+    def cells(a):
+        short = a["id"][11:] if len(a["id"]) > 11 else a["id"]   # drop the date prefix
+        short = short if len(short) <= 24 else short[:23] + "."
+        score = f"{a['score']:.0f}%" if a["score"] is not None else "-"
+        suffix = f" {a['status'] or '-':<8} {score:>5}  {(a['created'] or '')[:10]}"
+        return short, f"{a['title'] or '?'} @ {a['company'] or '?'}", suffix
+
+    rows = [cells(a) for a in apps]
+    tail = max(len(r[2]) for r in rows)
+    room = max(16, con.size.width - 25 - tail)
+    con.print(f"[bold]{'application':<24} {'role':<{room}}{'status':>9}{'match':>6}  created[/]")
+    for short, role, suffix in rows:
+        role = role if len(role) <= room else role[: room - 1] + "."
+        con.print(f"{short:<24} {role:<{room}}{suffix}")
 
 
 @app.command()

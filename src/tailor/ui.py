@@ -27,8 +27,28 @@ with st.sidebar:
         format_func=lambda n: f"{n} - {status[n][0]} {'(ready)' if status[n][1] else '(not signed in)'}")
     model = st.text_input("Model override (optional)", "")
     review_provider = st.selectbox("Review with (2nd opinion)", ["same"] + names)
-    st.caption("Claude uses your `claude` login, Gemini your Google account. "
-               "Profile: " + str(profile_path()))
+
+    st.divider()
+    st.caption("**Sign-in**")
+    claude_mode, claude_ok = status["claude"]
+    st.caption(("✅ " if claude_ok else "⚠️ ") + f"Claude: {claude_mode}")
+    if not claude_ok:
+        st.caption("Run `claude` once in a terminal to log in.")
+    gemini_mode, gemini_ok = status["gemini"]
+    st.caption(("✅ " if gemini_ok else "⚠️ ") + f"Gemini: {gemini_mode}")
+    if not gemini_ok:
+        if st.button("Sign in with Google", use_container_width=True):
+            from tailor.llm.gemini_oauth import creds_file, login as google_login
+
+            try:
+                with st.spinner("Waiting for you to finish in the browser..."):
+                    google_login(log=lambda m: st.write(m))
+                st.success(f"Signed in. Credentials: {creds_file()}")
+                st.rerun()
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Sign-in failed: {e}")
+    st.divider()
+    st.caption("Profile: " + str(profile_path()))
 
 
 def llm():
@@ -69,6 +89,7 @@ with tab_new:
     c1, c2 = st.columns(2)
     jd_url = c1.text_input("Job posting URL")
     website = c2.text_input("Company website (optional, auto-detected)")
+    company = st.text_input("Company name (only if the posting doesn't say)", "")
     jd_text = st.text_area("...or paste the job description", height=220)
     note = st.text_input("Extra instructions (optional)", placeholder="e.g. emphasise leadership, keep to one page")
     c3, c4 = st.columns(2)
@@ -78,7 +99,7 @@ with tab_new:
         with st.status("Working...", expanded=True) as status:
             try:
                 rev = None if review_provider == "same" else get_provider(review_provider)
-                folder = pipeline.run(llm(), jd_url=jd_url, jd_text=jd_text, website=website,
+                folder = pipeline.run(llm(), jd_url=jd_url, jd_text=jd_text, website=website, company=company,
                                       skip_research=skip_research, deep_review=deep_review,
                                       instructions=note, review_llm=rev, log=st.write)
                 st.session_state["selected"] = folder.name
