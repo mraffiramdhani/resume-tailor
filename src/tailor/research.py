@@ -13,8 +13,8 @@ from . import prompts
 from .config import env
 from .llm import LLM, structured
 from .models import CompanyResearch, JobPosting, Profile
-from .utils import numbers_in
 from .profile import profile_for_prompt
+from .utils import numbers_in
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -35,15 +35,28 @@ def mentions_company(text: str, keys: list[str]) -> bool:
     return any(k in low for k in keys)
 
 
-def fetch_text(url: str, max_chars: int = 12000, timeout: float = 15) -> str:
+# Some job boards (e.g. JobStreet) refuse requests without browser-like Accept headers.
+HEADERS = {
+    "User-Agent": UA,
+    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def fetch_page(url: str, max_chars: int = 12000, timeout: float = 15) -> tuple[str, str]:
+    """Returns (final URL after redirects, main text); the text is empty if the page could not be read."""
     try:
-        r = httpx.get(url, headers={"User-Agent": UA}, follow_redirects=True, timeout=timeout)
+        r = httpx.get(url, headers=HEADERS, follow_redirects=True, timeout=timeout)
         if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
-            return ""
+            return str(r.url), ""
         text = trafilatura.extract(r.text, include_comments=False, include_tables=True) or ""
-        return text[:max_chars]
-    except Exception:
-        return ""
+        return str(r.url), text[:max_chars]
+    except Exception:  # noqa: BLE001 - best-effort scrape; any failure means "no text"
+        return url, ""
+
+
+def fetch_text(url: str, max_chars: int = 12000, timeout: float = 15) -> str:
+    return fetch_page(url, max_chars, timeout)[1]
 
 
 # ---------------- Job posting ----------------
@@ -63,17 +76,16 @@ def parse_job(llm: LLM, *, url: str = "", text: str = "") -> tuple[JobPosting, s
 
 
 # ---------------- Search helpers ----------------
-def _search(query: str, n: int = 6, news: bool = False) -> list[dict]:
-    """Returns [{title, url, snippet}] using Tavily if configured, else DuckDuckGo."""
+def web_search(query: str, n: int = 6, news: bool = False, site: str = "") -> list[dict]:
+    """Returns [{title, url, snippet}] using Tavily if configured, else DuckDuckGo. `site` limits to one domain."""
     key = env("TAVILY_API_KEY")
     try:
         if key:
-            r = httpx.post(
-                "https://api.tavily.com/search",
-                headers={"Authorization": f"Bearer {key}"},
-                json={"api_key": key, "query": query, "max_results": n, "topic": "news" if news else "general"},
-                timeout=30,
-            )
+            body = {"api_key": key, "query": query, "max_results": n, "topic": "news" if news else "general"}
+            if site:
+                body["include_domains"] = [site]
+            r = httpx.post("https://api.tavily.com/search", headers={"Authorization": f"Bearer {key}"},
+                           json=body, timeout=30)
             r.raise_for_status()
             return [
                 {"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("content", "")}
@@ -81,6 +93,8 @@ def _search(query: str, n: int = 6, news: bool = False) -> list[dict]:
             ]
         from ddgs import DDGS
 
+        if site:
+            query = f"{query} site:{site}"
         with DDGS() as d:
             rows = d.news(query, max_results=n) if news else d.text(query, max_results=n)
         return [
@@ -91,13 +105,13 @@ def _search(query: str, n: int = 6, news: bool = False) -> list[dict]:
             }
             for x in rows or []
         ]
-    except Exception:
+    except Exception:  # noqa: BLE001 - search is best-effort; any backend failure means "no results"
         return []
 
 
 def find_company_site(company: str) -> str:
     skip = ("linkedin.", "glassdoor.", "indeed.", "wikipedia.", "crunchbase.", "bloomberg.", "facebook.", "x.com", "twitter.")
-    for r in _search(f"{company} official website", n=6):
+    for r in web_search(f"{company} official website", n=6):
         u = r["url"]
         if u and not any(s in u for s in skip):
             p = urlparse(u)
@@ -119,7 +133,7 @@ def gather_sources(company: str, website: str, log=print) -> tuple[list[dict], s
             texts = list(ex.map(lambda u: fetch_text(u, 6000), urls))
         keys = company_keys(company)
         seen = set()
-        for u, t in zip(urls, texts):
+        for u, t in zip(urls, texts, strict=True):
             if len(t) > 200 and t[:500] not in seen:
                 if not mentions_company(t, keys):
                     log(f"      skipped {u} (page never mentions '{company}')")
@@ -129,12 +143,12 @@ def gather_sources(company: str, website: str, log=print) -> tuple[list[dict], s
 
     log("Searching recent news...")
     keys = company_keys(company)
-    for r in _search(f"{company}", n=8, news=True):
+    for r in web_search(f"{company}", n=8, news=True):
         if mentions_company(r["title"] + " " + r["snippet"], keys):
             sources.append({"title": r["title"], "url": r["url"], "content": r["snippet"]})
     log("Searching culture / tech / reviews...")
     for q in (f"{company} engineering blog tech stack", f"{company} culture values employees"):
-        for r in _search(q, n=4):
+        for r in web_search(q, n=4):
             sources.append({"title": r["title"], "url": r["url"], "content": r["snippet"]})
     return sources, website
 

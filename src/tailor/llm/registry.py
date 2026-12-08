@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from ..config import env
+from .agy import AgyLLM, agy_path
 from .base import LLM
 from .claude_code import ClaudeCLLLM, ClaudeCodeLLM, cli_available, load_creds as claude_creds
-from .gemini_oauth import GeminiOAuthLLM, load_creds as google_creds
 from .providers import ClaudeLLM, GeminiLLM, OpenAICompatLLM
 
 # name -> auth modes in fallback order
 AUTH_MODES: dict[str, list[str]] = {
     "claude": ["oauth", "cli", "api"],   # CLAUDE_AUTH
-    "gemini": ["oauth", "api"],          # GEMINI_AUTH
+    "gemini": ["agy", "api"],            # GEMINI_AUTH
     "deepseek": ["api"],
 }
 
@@ -34,17 +34,25 @@ def _claude(model: str | None) -> LLM:
     )
 
 
+def _gemini_mode() -> str:
+    mode = env("GEMINI_AUTH", "agy").lower()
+    if mode not in AUTH_MODES["gemini"]:
+        raise ValueError(f"GEMINI_AUTH={mode} is not supported; use agy (your Google account through the "
+                         "Antigravity CLI) or api (GEMINI_API_KEY).")
+    return mode
+
+
 def _gemini(model: str | None) -> LLM:
-    mode = env("GEMINI_AUTH", "oauth").lower()
-    if mode == "api":
+    if _gemini_mode() == "api":
         if not (env("GEMINI_API_KEY") or env("GOOGLE_API_KEY")):
             raise RuntimeError("GEMINI_AUTH=api but GEMINI_API_KEY is not set.")
         return GeminiLLM(model)
-    if google_creds() is not None:
-        return GeminiOAuthLLM(model)         # your Google account login
+    if agy_path():
+        return AgyLLM(model)                 # your Google account, via `agy acp`
     if env("GEMINI_API_KEY") or env("GOOGLE_API_KEY"):
         return GeminiLLM(model)
-    raise RuntimeError("No Google account auth found. Run `tailor login gemini` (or set GEMINI_AUTH=api + GEMINI_API_KEY).")
+    raise RuntimeError("Antigravity CLI (`agy`) not found. Install it and run `tailor login gemini` "
+                       "(or set GEMINI_AUTH=api + GEMINI_API_KEY).")
 
 
 def _deepseek(model: str | None) -> LLM:
@@ -76,13 +84,14 @@ def provider_status() -> dict[str, tuple[str, bool]]:
     else:
         out["claude"] = ("cli (fallback)", cli_available())
 
-    gmode = env("GEMINI_AUTH", "oauth").lower()
-    if gmode == "api":
+    if _gemini_mode() == "api":
         out["gemini"] = ("api key", bool(env("GEMINI_API_KEY") or env("GOOGLE_API_KEY")))
-    elif google_creds() is not None:
-        out["gemini"] = ("google account", True)
+    elif agy_path():
+        out["gemini"] = ("google account (agy)", True)
+    elif env("GEMINI_API_KEY") or env("GOOGLE_API_KEY"):
+        out["gemini"] = ("api key (fallback)", True)
     else:
-        out["gemini"] = ("google account (not signed in)", False)
+        out["gemini"] = ("agy not installed", False)
 
     out["deepseek"] = ("api key", bool(env("DEEPSEEK_API_KEY"))
                        or env("DEEPSEEK_BASE_URL", "https://api.deepseek.com") != "https://api.deepseek.com")

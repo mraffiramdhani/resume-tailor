@@ -2,18 +2,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
-from . import store
+from . import interview, store
 from .export import export_all
 from .llm import LLM
 from .models import CompanyResearch, CoverLetter, JobPosting, Profile, ResumeDoc, TailorOutput
 from .profile import load_profile
 from .research import dump_sources, parse_job, research_brief_md, research_company
-from .tailoring import (
-    issues_md, llm_review, match_report, rule_checks, tailor_resume, write_cover_letter,
-)
+from .tailoring import issues_md, llm_review, match_report, rule_checks, tailor_resume, write_cover_letter
 
 Log = Callable[[str], None]
 
@@ -72,6 +70,15 @@ def run(llm: LLM, *, jd_url: str = "", jd_text: str = "", website: str = "", com
     return folder
 
 
+def run_job(llm: LLM, job_id: int, **kwargs) -> Path:
+    """`run` for a posting saved by `tailor find`; marks it tailored. kwargs go to `run`."""
+    job = store.get_job(job_id)
+    header = "\n".join(x for x in (job["title"], job["company"], job["location"]) if x)
+    folder = run(llm, jd_url=job["url"], jd_text=f"{header}\n\n{job['text']}", **kwargs)
+    store.update_job(job_id, status="tailored", app_id=folder.name)
+    return folder
+
+
 def review(folder: Path, llm: LLM | None, *, profile: Profile | None = None, out: TailorOutput | None = None
            ) -> float:
     profile = profile or load_profile()
@@ -84,7 +91,7 @@ def review(folder: Path, llm: LLM | None, *, profile: Profile | None = None, out
     if llm:
         try:
             issues += llm_review(llm, profile, jd, resume, letter)
-        except Exception as e:  # review is best-effort
+        except Exception as e:  # noqa: BLE001 - review is best-effort
             from .models import ReviewIssue
             issues.append(ReviewIssue(severity="info", location="review", message=f"LLM review failed: {e}"))
     store.save(folder, "review.md", issues_md(issues))
@@ -117,6 +124,20 @@ def regenerate(folder: Path, llm: LLM, what: str, instructions: str = "", log: L
         raise ValueError("what must be research | resume | letter")
     review(folder, None, profile=profile)
     export(folder)
+
+
+def interview_prep(folder: Path, llm: LLM, instructions: str = "", log: Log = print) -> Path:
+    """Likely interview questions with STAR answers from the profile; writes interview_prep.md and returns it."""
+    profile = load_profile()
+    jd = store.load(folder, "jd.json", JobPosting)
+    if jd is None:
+        raise FileNotFoundError(f"No jd.json in {folder}")
+    research = store.load(folder, "research.json", CompanyResearch)
+    log(f"Preparing interview questions with {llm}...")
+    prep = interview.prepare(llm, profile, jd, research, store.load(folder, "resume.json", ResumeDoc), instructions)
+    warnings = interview.check_prep(profile, prep, research)
+    store.save(folder, "interview_prep.json", prep)
+    return store.save(folder, "interview_prep.md", interview.prep_md(prep, profile, jd, research, warnings))
 
 
 def export(folder: Path) -> list[Path]:

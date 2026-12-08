@@ -5,20 +5,25 @@ import json
 import tempfile
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 import yaml
+from pydantic import ValidationError
 
-from tailor import pipeline, store
+from tailor import gaps, jobs, pipeline, store
 from tailor.config import env, profile_path
 from tailor.llm import get_provider, provider_status
 from tailor.models import CoverLetter, Profile, ResumeDoc, TBullet
-from tailor.profile import assign_ids, import_resume, save_profile
+from tailor.profile import assign_ids, import_resume, load_profile, save_profile
 
 st.set_page_config(page_title="Resume Tailor", page_icon="📄", layout="wide")
+# Neo-brutalist look: colours, fonts and square corners come from .streamlit/config.toml; ui.css adds the thick
+# outlines and hard offset shadows, scoped to the keyed containers below (nb-side, nb-tabs, nb-card-*).
+st.html(Path(__file__).with_name("ui.css"))
 
 # ---------------- Sidebar: provider ----------------
-with st.sidebar:
-    st.title("📄 Resume Tailor")
+with st.sidebar, st.container(key="nb-side"):
+    st.title("Resume Tailor")
     status = provider_status()
     names = list(status)
     default = env("DEFAULT_PROVIDER", "claude")
@@ -26,7 +31,7 @@ with st.sidebar:
         "LLM provider", names, index=names.index(default) if default in names else 0,
         format_func=lambda n: f"{n} - {status[n][0]} {'(ready)' if status[n][1] else '(not signed in)'}")
     model = st.text_input("Model override (optional)", "")
-    review_provider = st.selectbox("Review with (2nd opinion)", ["same"] + names)
+    review_provider = st.selectbox("Review with (2nd opinion)", ["same", *names])
 
     st.divider()
     st.caption("**Sign-in**")
@@ -37,16 +42,7 @@ with st.sidebar:
     gemini_mode, gemini_ok = status["gemini"]
     st.caption(("✅ " if gemini_ok else "⚠️ ") + f"Gemini: {gemini_mode}")
     if not gemini_ok:
-        if st.button("Sign in with Google", use_container_width=True):
-            from tailor.llm.gemini_oauth import creds_file, login as google_login
-
-            try:
-                with st.spinner("Waiting for you to finish in the browser..."):
-                    google_login(log=lambda m: st.write(m))
-                st.success(f"Signed in. Credentials: {creds_file()}")
-                st.rerun()
-            except Exception as e:  # noqa: BLE001
-                st.error(f"Sign-in failed: {e}")
+        st.caption("Install the Antigravity CLI (`agy`), then run `tailor login gemini` in a terminal.")
     st.divider()
     st.caption("Profile: " + str(profile_path()))
 
@@ -55,7 +51,8 @@ def llm():
     return get_provider(provider, model or None)
 
 
-tab_new, tab_apps, tab_profile = st.tabs(["✨ New application", "📂 Applications", "👤 Profile"])
+tab_new, tab_find, tab_apps, tab_profile = st.tabs(
+    ["✨ New application", "🔎 Find jobs", "📂 Applications", "👤 Profile"], key="nb-tabs")
 
 # ---------------- Profile ----------------
 with tab_profile:
@@ -76,7 +73,7 @@ with tab_profile:
                 prof = assign_ids(Profile.model_validate(yaml.safe_load(txt)))
                 save_profile(prof)
                 st.success("Saved.")
-            except Exception as e:
+            except (yaml.YAMLError, ValidationError) as e:
                 st.error(f"Invalid profile: {e}")
     else:
         st.info("No profile yet - upload your resume above.")
@@ -86,15 +83,17 @@ with tab_new:
     st.subheader("Tailor for a new job")
     if not profile_path().exists():
         st.warning("Create your profile first (Profile tab).")
-    c1, c2 = st.columns(2)
-    jd_url = c1.text_input("Job posting URL")
-    website = c2.text_input("Company website (optional, auto-detected)")
-    company = st.text_input("Company name (only if the posting doesn't say)", "")
-    jd_text = st.text_area("...or paste the job description", height=220)
-    note = st.text_input("Extra instructions (optional)", placeholder="e.g. emphasise leadership, keep to one page")
-    c3, c4 = st.columns(2)
-    skip_research = c3.checkbox("Skip web research")
-    deep_review = c4.checkbox("LLM truthfulness review", value=True)
+    with st.container(border=True, key="nb-card-new"):
+        c1, c2 = st.columns(2)
+        jd_url = c1.text_input("Job posting URL")
+        website = c2.text_input("Company website (optional, auto-detected)")
+        company = st.text_input("Company name (only if the posting doesn't say)", "")
+        jd_text = st.text_area("...or paste the job description", height=220)
+        note = st.text_input("Extra instructions (optional)",
+                             placeholder="e.g. emphasise leadership, keep to one page")
+        c3, c4 = st.columns(2)
+        skip_research = c3.checkbox("Skip web research")
+        deep_review = c4.checkbox("LLM truthfulness review", value=True)
     if st.button("🚀 Research & tailor", type="primary", disabled=not (jd_url or jd_text)):
         with st.status("Working...", expanded=True) as status:
             try:
@@ -105,9 +104,112 @@ with tab_new:
                 st.session_state["selected"] = folder.name
                 status.update(label=f"Done: {folder.name}", state="complete")
                 st.success("Open the Applications tab to review, edit and download.")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - surface any pipeline failure in the UI
                 status.update(label="Failed", state="error")
                 st.exception(e)
+
+# ---------------- Find jobs ----------------
+with tab_find:
+    st.subheader("Find jobs that match your profile")
+    try:
+        me = load_profile() if profile_path().exists() else None
+    except (yaml.YAMLError, ValidationError):
+        me = None
+    if me is None:
+        st.warning("Create a valid profile first (Profile tab).")
+    else:
+        with st.container(border=True, key="nb-card-find"), st.form("find_form", border=False):
+            f1, f2 = st.columns(2)
+            titles_in = f1.text_input("Job titles (comma-separated)", ", ".join(jobs.target_titles(me)))
+            location_in = f2.text_input("Country", jobs.country(me.location), help="Leave empty to search anywhere")
+            sources_in = st.pills("Sources", list(jobs.SOURCES), selection_mode="multi",
+                                  default=jobs.default_sources(), key="nb-pills-sources")
+            f3, f4, f5 = st.columns(3, vertical_alignment="bottom")
+            remote_in = f3.checkbox("Include remote roles", value=True)
+            min_score_in = f4.number_input("Minimum match score", 0, 100, 30, step=5)
+            check_in = f5.number_input("LLM fit check of the top N (0 = off)", 0, 40, 0)
+            search = st.form_submit_button("Search job boards", type="primary", icon=":material/travel_explore:")
+        if search:
+            with st.status("Searching job boards...", expanded=True) as find_status:
+                try:
+                    found = jobs.find_jobs(
+                        me, titles=[t for t in titles_in.split(",") if t.strip()], location=location_in,
+                        remote=remote_in, sources=sources_in or None, min_score=int(min_score_in),
+                        llm=llm() if check_in else None, check=int(check_in), log=st.write)
+                    find_status.update(label=f"Found {len(found)} matching postings", state="complete",
+                                       expanded=False)
+                except Exception as e:  # noqa: BLE001 - surface any crawl failure in the UI
+                    find_status.update(label="Search failed", state="error")
+                    st.exception(e)
+
+        saved = store.list_jobs()
+        if not saved:
+            st.info("No saved matches yet - search above.")
+        else:
+            table = pd.DataFrame([{
+                "id": r["id"], "match": r["score"], "fit": r["fit"], "title": r["title"], "company": r["company"],
+                "location": r["location"], "source": r["source"], "url": r["url"],
+                "why": r["fit_reason"] or ", ".join(r["matched"]), "actions": ["Tailor", "Ignore"],
+            } for r in saved])
+            st.dataframe(
+                table, hide_index=True, key="jobs_table", alt="Saved job postings ranked by match with your profile",
+                column_config={
+                    "id": None,
+                    "match": st.column_config.ProgressColumn("Match", min_value=0, max_value=100, format="%d"),
+                    "fit": st.column_config.NumberColumn("LLM fit", format="%d"),
+                    "url": st.column_config.LinkColumn("Posting", display_text="Open"),
+                    "why": st.column_config.TextColumn("Why", width="large"),
+                    "actions": st.column_config.ButtonColumn("Actions", key="job_action"),
+                })
+            click = st.session_state.get("job_action")
+            if click is not None:
+                picked = saved[click.row]
+                if click.label == "Ignore":
+                    store.update_job(picked["id"], status="ignored")
+                    st.rerun()
+                with st.status(f"Tailoring for {picked['title']} @ {picked['company']}...", expanded=True) as run:
+                    try:
+                        rev = None if review_provider == "same" else get_provider(review_provider)
+                        folder = pipeline.run_job(llm(), picked["id"], review_llm=rev, log=st.write)
+                        st.session_state["selected"] = folder.name
+                        run.update(label=f"Done: {folder.name}", state="complete")
+                        st.success("Open the Applications tab to review, edit and download.")
+                    except Exception as e:  # noqa: BLE001 - surface any pipeline failure in the UI
+                        run.update(label="Failed", state="error")
+                        st.exception(e)
+
+            if st.toggle("Show skill gaps across saved matches", key="show_gaps"):
+                report = gaps.skill_gaps(me, gaps.saved_postings())
+                st.caption(f"{report.postings} saved postings from {report.companies} companies. Used one of these? "
+                           "Add it to your profile (skills, or a bullet that shows it). Never used it? "
+                           "It is a candidate to learn.")
+                labels = {"missing": "not in profile", "unlisted": "in profile, not a listed skill",
+                          "yours": "your field", "other": "other field"}
+                share_col = st.column_config.ProgressColumn("Companies", min_value=0, max_value=100, format="%d%%")
+                g1, g2 = st.columns([3, 2])
+                with g1:
+                    st.markdown("**Asked for, but not among your skills**")
+                    if report.gaps:
+                        st.dataframe(pd.DataFrame([{
+                            "term": g.term, "share": 100 * g.companies / report.companies,
+                            "profile": labels[g.status], "example": g.example} for g in report.gaps]),
+                            hide_index=True, alt="Skills and tools the saved postings ask for that the profile lacks",
+                            column_config={"share": share_col, "example": st.column_config.TextColumn(width="large")})
+                    else:
+                        st.success("No skill used by 10%+ of the companies is missing from your profile.")
+                    if report.degrees:
+                        st.markdown("**Fields of study asked for**")
+                        st.dataframe(pd.DataFrame([{
+                            "field": g.term, "share": 100 * g.companies / report.companies,
+                            "profile": labels[g.status]} for g in report.degrees]),
+                            hide_index=True, alt="Fields of study the saved postings ask for",
+                            column_config={"share": share_col})
+                with g2:
+                    st.markdown("**Your skills by demand**")
+                    st.dataframe(pd.DataFrame([{"skill": s, "share": 100 * n / report.companies}
+                                               for s, n in report.strengths]),
+                                 hide_index=True, alt="Profile skills ranked by how many companies ask for them",
+                                 column_config={"share": share_col})
 
 # ---------------- Applications ----------------
 with tab_apps:
@@ -132,13 +234,13 @@ with tab_apps:
         c3.caption(f"Folder: {folder}")
 
         dl = st.columns(4)
-        for col, fn in zip(dl, ["resume.pdf", "resume.docx", "cover_letter.pdf", "cover_letter.docx"]):
+        for col, fn in zip(dl, ["resume.pdf", "resume.docx", "cover_letter.pdf", "cover_letter.docx"], strict=True):
             p = folder / fn
             if p.exists():
                 col.download_button(f"⬇ {fn}", p.read_bytes(), file_name=f"{app_id}-{fn}", key=f"dl-{fn}")
 
-        t_brief, t_res, t_cl, t_rev, t_match, t_jd = st.tabs(
-            ["Research brief", "Resume", "Cover letter", "Review", "Match report", "Job posting"])
+        t_brief, t_res, t_cl, t_rev, t_match, t_prep, t_jd = st.tabs(
+            ["Research brief", "Resume", "Cover letter", "Review", "Match report", "Interview prep", "Job posting"])
 
         def md(name):
             p = folder / name
@@ -158,9 +260,9 @@ with tab_apps:
                         txt = st.text_area(f"{e.heading} - {e.subheading} ({e.dates}) - one bullet per line",
                                            "\n".join(b.text for b in e.bullets), key=f"{sec_name}-{i}",
                                            height=40 + 28 * max(1, len(e.bullets)))
-                        lines = [l.strip() for l in txt.splitlines() if l.strip()]
+                        lines = [line.strip() for line in txt.splitlines() if line.strip()]
                         e.bullets = [TBullet(source_id=e.bullets[j].source_id if j < len(e.bullets) else "manual",
-                                             text=l) for j, l in enumerate(lines)]
+                                             text=line) for j, line in enumerate(lines)]
                 if st.form_submit_button("💾 Save & re-export", type="primary"):
                     resume.skills = [s.strip() for s in skills.splitlines() if s.strip()]
                     store.save(folder, "resume.json", resume)
@@ -205,6 +307,23 @@ with tab_apps:
 
         with t_match:
             st.markdown(md("match_report.md"))
+
+        with t_prep:
+            prep_md = folder / "interview_prep.md"
+            if prep_md.exists():
+                st.download_button("⬇ interview_prep.md", prep_md.read_bytes(), file_name=f"{app_id}-interview_prep.md",
+                                   key="dl-prep")
+                st.markdown(prep_md.read_text(encoding="utf-8"))
+            else:
+                st.caption("Likely questions with STAR answers from your profile, a 60-second pitch, questions to ask "
+                           "them and a checklist for the video call.")
+            note_p = st.text_input("Instructions for the prep (optional), e.g. 'technical round with the CTO'",
+                                   key="np")
+            if st.button("🔁 Redo interview prep" if prep_md.exists() else "🎤 Prepare for the interview",
+                         type="secondary" if prep_md.exists() else "primary"):
+                with st.spinner("Preparing..."):
+                    pipeline.interview_prep(folder, llm(), note_p, log=lambda m: None)
+                st.rerun()
 
         with t_jd:
             st.text(md("jd_raw.txt"))

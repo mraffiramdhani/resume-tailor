@@ -14,7 +14,7 @@ def slugify(text: str, max_len: int = 40) -> str:
 def extract_json(raw: str):
     """Parse JSON from an LLM reply, tolerating code fences and chatter."""
     s = raw.strip()
-    fence = re.search(r"```(?:json)?\s*(.*?)```", s, re.S)
+    fence = re.search(r"```(?:json)?\s*(.*?)```", s, re.DOTALL)
     if fence:
         s = fence.group(1).strip()
     try:

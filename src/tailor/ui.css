@@ -1,0 +1,96 @@
+/* Neo-brutalism for `tailor ui`: thick black outlines and hard offset shadows.
+   Colours, fonts and square corners come from .streamlit/config.toml; this file only adds what the theme can't.
+   Every rule is scoped to a keyed container from ui.py (.st-key-nb-side, .st-key-nb-tabs, .st-key-nb-card-*). */
+
+:root {
+  --nb-ink: #0a0a0a;
+  --nb-paper: #ffffff;
+  --nb-yellow: #ffde59;
+  --nb-pink: #e4006d;
+  --nb-line: 3px solid var(--nb-ink);
+  --nb-shadow: 4px 4px 0 var(--nb-ink);
+}
+
+/* Buttons: outlined slabs that lift on hover and press flat on click */
+:is(.st-key-nb-side, .st-key-nb-tabs)
+  button:is([kind="primary"], [kind="secondary"], [kind="primaryFormSubmit"], [kind="secondaryFormSubmit"]) {
+  border: var(--nb-line);
+  box-shadow: var(--nb-shadow);
+  font-weight: 700;
+  transition: transform 80ms ease, box-shadow 80ms ease;
+}
+:is(.st-key-nb-side, .st-key-nb-tabs) button:is([kind="secondary"], [kind="secondaryFormSubmit"]) {
+  background: var(--nb-paper);
+}
+:is(.st-key-nb-side, .st-key-nb-tabs)
+  button:is([kind="primary"], [kind="secondary"], [kind="primaryFormSubmit"], [kind="secondaryFormSubmit"]):not(:disabled):hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 var(--nb-ink);
+}
+:is(.st-key-nb-side, .st-key-nb-tabs)
+  button:is([kind="primary"], [kind="secondary"], [kind="primaryFormSubmit"], [kind="secondaryFormSubmit"]):not(:disabled):active {
+  transform: translate(4px, 4px);
+  box-shadow: none;
+}
+:is(.st-key-nb-side, .st-key-nb-tabs)
+  button:is([kind="primary"], [kind="secondary"], [kind="primaryFormSubmit"], [kind="secondaryFormSubmit"]):disabled {
+  box-shadow: none;
+  border-style: dashed;
+}
+
+/* Text fields, number inputs, select boxes and text areas: the box around the native field */
+:is(.st-key-nb-side, .st-key-nb-tabs) div:has(> input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"])),
+:is(.st-key-nb-side, .st-key-nb-tabs) div:has(> textarea) {
+  border: var(--nb-line);
+  box-shadow: 3px 3px 0 var(--nb-ink);
+}
+:is(.st-key-nb-side, .st-key-nb-tabs) div:has(> input:focus),
+:is(.st-key-nb-side, .st-key-nb-tabs) div:has(> textarea:focus) {
+  box-shadow: 3px 3px 0 var(--nb-pink);
+}
+
+/* Tabs: sticker-like labels, the selected one in yellow */
+.st-key-nb-tabs [role="tablist"] {
+  gap: 0.75rem;
+  padding: 0 6px 10px 0;
+  box-shadow: none;
+}
+.st-key-nb-tabs [role="tablist"]::after,
+.st-key-nb-tabs [role="tab"] > :empty {
+  display: none; /* the baseline and the sliding underline */
+}
+.st-key-nb-tabs [role="tab"] {
+  border: var(--nb-line);
+  background: var(--nb-paper);
+  box-shadow: 3px 3px 0 var(--nb-ink);
+  padding: 0.35rem 0.9rem;
+  font-weight: 700;
+}
+.st-key-nb-tabs [role="tab"][aria-selected="true"] {
+  background: var(--nb-yellow);
+  color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 5px 5px 0 var(--nb-ink);
+}
+
+/* Cards (st.container(border=True, key="nb-card-...")) */
+[class*="st-key-nb-card"] {
+  border: var(--nb-line) !important;
+  background: var(--nb-paper);
+  box-shadow: 6px 6px 0 var(--nb-ink);
+}
+
+/* Alerts, status boxes and expanders */
+:is(.st-key-nb-side, .st-key-nb-tabs) :is([role="alert"], [role="status"]),
+.st-key-nb-tabs details {
+  border: var(--nb-line);
+  box-shadow: var(--nb-shadow);
+}
+
+/* Choice pills (keyed "nb-pills-..."): square, outlined */
+[class*="st-key-nb-pills"] button {
+  border: 2px solid var(--nb-ink);
+  border-radius: 0;
+  color: var(--nb-ink);
+  font-weight: 700;
+}

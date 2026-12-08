@@ -1,7 +1,11 @@
 """Pydantic data models shared by every stage."""
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, model_validator
+
+REMOTE_LOCATION = re.compile(r"\b(remote|anywhere|work from home|wfh)\b", re.IGNORECASE)
 
 
 # ---------- Master profile (your single source of truth) ----------
@@ -72,6 +76,14 @@ class JobPosting(BaseModel):
     keywords: list[str] = Field(default_factory=list, description="ATS keywords / exact phrases")
     values: list[str] = Field(default_factory=list, description="culture / values language")
     hiring_manager: str = ""
+    remote: bool = Field(default=False, description="True only if the role can be done fully remotely")
+
+    @model_validator(mode="after")
+    def _remote_from_location(self) -> JobPosting:
+        """'Remote (EU)' as location is enough; also upgrades postings saved before the field existed."""
+        if not self.remote and REMOTE_LOCATION.search(self.location) and "hybrid" not in self.location.lower():
+            self.remote = True
+        return self
 
 
 # ---------- Company research ----------
@@ -163,3 +175,49 @@ class ReviewIssue(BaseModel):
 
 class Review(BaseModel):
     issues: list[ReviewIssue] = Field(default_factory=list)
+
+
+# ---------- Interview prep (`tailor prep`) ----------
+class PrepQuestion(BaseModel):
+    question: str
+    kind: str = Field(description="technical | behavioral | remote | motivation | gap")
+    probes: str = Field(default="", description="The posting requirement or value this question tests")
+    source_ids: list[str] = Field(default_factory=list, description="ids of the profile bullets the answer draws on")
+    situation: str = ""
+    task: str = ""
+    action: str = ""
+    result: str = ""
+    tip: str = Field(default="", description="Delivery advice; for gaps, how to answer honestly")
+
+    def star_text(self) -> str:
+        return " ".join((self.situation, self.task, self.action, self.result, self.tip))
+
+
+class InterviewPrep(BaseModel):
+    pitch: str = Field(description="First-person answer to 'Tell me about yourself' for this role")
+    questions: list[PrepQuestion] = Field(default_factory=list)
+
+
+# ---------- Job discovery (`tailor find`) ----------
+class JobLead(BaseModel):
+    url: str
+    title: str
+    company: str = ""
+    location: str = ""
+    source: str = ""
+    text: str = Field(default="", description="Full posting text; empty until the posting is downloaded")
+    score: float = 0
+    matched: list[str] = Field(default_factory=list, description="Profile skills the posting mentions")
+    fit: float | None = None
+    fit_reason: str = ""
+
+
+class JobFit(BaseModel):
+    index: int = Field(description="Number of the posting being judged")
+    fit: int = Field(description="0-100: how well the candidate's actual profile fits this posting")
+    reason: str = Field(description="One short sentence explaining the score")
+    dealbreakers: list[str] = Field(default_factory=list, description="Hard requirements the candidate clearly misses")
+
+
+class JobFitList(BaseModel):
+    items: list[JobFit] = Field(default_factory=list)

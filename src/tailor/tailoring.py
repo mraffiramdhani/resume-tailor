@@ -7,13 +7,26 @@ from datetime import date
 from . import prompts
 from .llm import LLM, structured
 from .models import (
-    CompanyResearch, CoverLetter, DocEntry, JobPosting, Profile, ResumeDoc, Review, ReviewIssue, TailorOutput,
+    CompanyResearch,
+    CoverLetter,
+    DocEntry,
+    JobPosting,
+    Profile,
+    ResumeDoc,
+    Review,
+    ReviewIssue,
+    TailorOutput,
 )
 from .profile import profile_for_prompt
 from .utils import numbers_in
 
-VENDOR = re.compile(r"^(apache|amazon|google|microsoft|ms|aws)\s+", re.I)
+VENDOR = re.compile(r"^(apache|amazon|google|microsoft|ms|aws)\s+", re.IGNORECASE)
 CAP = re.compile(r"\b[A-Z][A-Za-z0-9+#.]*")
+# A role counts as remote work when its location/employer/title says so; a bullet when its text does.
+REMOTE_ROLE = re.compile(r"\b(remote|freelanc\w*|self-employed|work from home)\b", re.IGNORECASE)
+REMOTE_WORK = re.compile(
+    r"\b(remote(?:ly)?|distributed (?:team|engineering team|company|organi[sz]ation)s?|async(?:hronous(?:ly)?)?|"
+    r"time ?zones?|freelanc\w*|open[- ]source|work(?:ed|ing)? from home|slack|zoom|discord)\b", re.IGNORECASE)
 
 
 def filter_skills(profile: Profile, skills: list[str]) -> tuple[list[str], list[str]]:
@@ -27,8 +40,8 @@ def filter_skills(profile: Profile, skills: list[str]) -> tuple[list[str], list[
 def skill_supported(skill: str, corpus: str) -> bool:
     """'Apache Spark' counts if 'spark' appears; 'AWS (S3, Glue)' needs 'aws'."""
     core = re.sub(r"\(.*?\)", "", skill).strip()
-    for part in re.split(r"[,/&]|\band\b", core):
-        part = VENDOR.sub("", part.strip())
+    for raw in re.split(r"[,/&]|\band\b", core):
+        part = VENDOR.sub("", raw.strip())
         if len(part) > 1 and part.lower() in corpus:
             return True
     return False
@@ -48,12 +61,29 @@ def unsupported_terms(text: str, corpus: str) -> set[str]:
     return found
 
 
-def _context(profile: Profile, jd: JobPosting, research: CompanyResearch | None) -> str:
-    return (
+def remote_evidence(profile: Profile) -> list[tuple[str, str]]:
+    """(id, description) of profile roles and bullets that show remote, async, freelance or open-source work.
+    A remote role is listed once; its bullets are only listed when they say so themselves."""
+    found = []
+    for role in profile.roles():
+        if REMOTE_ROLE.search(f"{role.organization}, {role.title}, {role.location}"):
+            found.append((role.id, f"role: {role.title or role.organization} at {role.organization}"
+                                   f"{f' ({role.location})' if role.location else ''}"))
+        found += [(b.id, f'bullet: "{b.text}"') for b in role.bullets if REMOTE_WORK.search(b.text)]
+    return found
+
+
+def job_context(profile: Profile, jd: JobPosting, research: CompanyResearch | None) -> str:
+    ctx = (
         f"JOB POSTING:\n{jd.model_dump_json(indent=1)}\n\n"
         f"COMPANY RESEARCH:\n{research.model_dump_json(indent=1) if research else '(none)'}\n\n"
         f"CANDIDATE PROFILE (source of truth):\n{profile_for_prompt(profile)}"
     )
+    if jd.remote:
+        ev = remote_evidence(profile)
+        ctx += "\n\nREMOTE WORK EVIDENCE (profile ids; the job is remote):\n" + (
+            "\n".join(f"- {i}: {desc}" for i, desc in ev) or "(none - do not claim remote experience)")
+    return ctx
 
 
 def _dates(start: str, end: str) -> str:
@@ -63,7 +93,7 @@ def _dates(start: str, end: str) -> str:
 # ---------------- Resume ----------------
 def tailor_resume(llm: LLM, profile: Profile, jd: JobPosting, research: CompanyResearch | None,
                   instructions: str = "") -> tuple[ResumeDoc, TailorOutput]:
-    user = _context(profile, jd, research)
+    user = job_context(profile, jd, research)
     if instructions:
         user += f"\n\nADDITIONAL INSTRUCTIONS FROM CANDIDATE:\n{instructions}"
     out = structured(llm, prompts.TAILOR_RESUME, user, TailorOutput, max_tokens=8000)
@@ -108,7 +138,7 @@ def assemble_resume(profile: Profile, out: TailorOutput) -> ResumeDoc:
 # ---------------- Cover letter ----------------
 def write_cover_letter(llm: LLM, profile: Profile, jd: JobPosting, research: CompanyResearch | None,
                        resume: ResumeDoc | None = None, instructions: str = "") -> CoverLetter:
-    user = _context(profile, jd, research)
+    user = job_context(profile, jd, research)
     if resume:
         user += f"\n\nTAILORED RESUME (for consistency):\n{resume.plain_text()}"
     if instructions:
@@ -198,12 +228,16 @@ def llm_review(llm: LLM, profile: Profile, jd: JobPosting, resume: ResumeDoc, le
     return structured(llm, prompts.REVIEW, user, Review, temperature=0).issues
 
 
-STOPWORDS = set("""the and with for our you your will would can a an of to in on or as be is are was were that this
-these those their them they we us it its at from by using use used strong experience years year plus nice
-have has had include including work working role team teams able ability deep good great solid hands proven
-etc must should ideally preferred required requirements responsibilities you'll we're candidate someone
-who what when where why how more most other others new well both each any all not no if then than while
-about across also just like make making take taking get""".split())
+STOPWORDS = {
+    "the", "and", "with", "for", "our", "you", "your", "will", "would", "can", "a", "an", "of", "to", "in", "on", "or",
+    "as", "be", "is", "are", "was", "were", "that", "this", "these", "those", "their", "them", "they", "we", "us", "it",
+    "its", "at", "from", "by", "using", "use", "used", "strong", "experience", "years", "year", "plus", "nice", "have",
+    "has", "had", "include", "including", "work", "working", "role", "team", "teams", "able", "ability", "deep", "good",
+    "great", "solid", "hands", "proven", "etc", "must", "should", "ideally", "preferred", "required", "requirements",
+    "responsibilities", "you'll", "we're", "candidate", "someone", "who", "what", "when", "where", "why", "how", "more",
+    "most", "other", "others", "new", "well", "both", "each", "any", "all", "not", "no", "if", "then", "than", "while",
+    "about", "across", "also", "just", "like", "make", "making", "take", "taking", "get",
+}
 
 
 def _terms(text: str) -> set[str]:
@@ -272,7 +306,25 @@ def match_report(profile: Profile, jd: JobPosting, resume: ResumeDoc) -> tuple[s
     lines.append("## ATS keywords\n| Keyword | Status |\n|---|---|")
     lines += [f"| {t} | {kw_status(t)} |" for t, _ in kw] or ["| - | - |"]
     lines.append("")
+    if jd.remote:
+        lines += remote_section(profile, resume)
     return "\n".join(lines), score
+
+
+def remote_section(profile: Profile, resume: ResumeDoc) -> list[str]:
+    """Remote employers screen for remote experience: show which of the profile's evidence made it in."""
+    lines = ["## Remote work\n_The job is remote - employers look for proof you work well remotely._\n"]
+    ev = remote_evidence(profile)
+    if not ev:
+        lines.append("Your profile shows no remote, async, freelance or open-source work. If you have done any, add "
+                     "it to profile.yaml (a role's location `Remote`, or a bullet that says how you worked).\n")
+        return lines
+    used = {e.source_id for e in [*resume.experience, *resume.projects]}
+    used |= {b.source_id for e in [*resume.experience, *resume.projects] for b in e.bullets}
+    lines.append("| Evidence | In resume |\n|---|---|")
+    lines += [f"| {desc.replace('|', '/')} | {'yes' if i in used else 'ADD? no'} |" for i, desc in ev]
+    lines.append("")
+    return lines
 
 
 def issues_md(issues: list[ReviewIssue]) -> str:

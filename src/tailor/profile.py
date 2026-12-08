@@ -16,7 +16,7 @@ def pdf_to_text(path: str | Path) -> str:
 
     with pymupdf.open(path) as doc:
         text = "\n".join(page.get_text("text") for page in doc)
-        links = sorted({l["uri"] for page in doc for l in page.get_links() if l.get("uri")})
+        links = sorted({link["uri"] for page in doc for link in page.get_links() if link.get("uri")})
     if links:
         text += "\n\nLinks found in PDF:\n" + "\n".join(links)
     return text

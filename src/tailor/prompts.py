@@ -12,6 +12,7 @@ JD_PARSE = """You are an expert technical recruiter. Extract a structured job po
 - must_have: explicit requirements; nice_to_have: preferred/bonus items.
 - keywords: exact phrases an ATS would scan for (tools, certifications, methods, domain terms).
 - values: culture/value language used in the posting.
+- remote: true only if the posting says the role can be done fully remotely (hybrid or on-site = false).
 - company_url: the company's main website if it can be inferred, else empty."""
 
 RESEARCH = """You are a career researcher preparing a candidate for a specific job application.
@@ -39,6 +40,9 @@ SELECTION:
 - role_id must be a profile role/project id. Include roles in reverse-chronological order.
 - Recent/relevant roles: 3-6 bullets; older/less relevant roles: 1-3 bullets (or omit).
 - Target one page for <8 years of experience, otherwise max two pages.
+- Remote job (remote=true): remote employers look for proof the candidate works well remotely. Prefer the
+  relevant items under REMOTE WORK EVIDENCE and keep at least one if any exist; the summary may mention
+  remote/distributed work only when that evidence exists.
 STYLE:
 - Strong action verbs, outcome first, concise (ideally under 30 words per bullet).
 - Naturally include the job's ATS keywords where truthful.
@@ -55,6 +59,9 @@ STRUCTURE (3-4 paragraphs, 250-350 words total):
 1. Hook: a specific reason this company/role (from research) + who the candidate is in one line.
 2-3. Two or three proof points mapping the candidate's strongest evidence to the job's key needs.
 4. Close: what they'd bring in the first months + a confident call to action.
+Remote job (remote=true): if REMOTE WORK EVIDENCE lists anything, one proof point shows how the candidate works
+remotely (communication, async work, self-direction), using only that evidence. If it lists nothing, do not claim
+remote experience.
 Greeting: use the hiring manager's name if known, else "Dear <Company> Hiring Team,"."""
 
 REVIEW = """You are a strict reviewer checking a tailored resume and cover letter for truthfulness.
@@ -64,3 +71,32 @@ Compare them to the candidate's master profile. Report issues:
 - info: optional improvements.
 Be specific about the location (e.g. "resume > Acme > bullet 2", "cover letter > paragraph 3").
 Return an empty list if there are no issues."""
+
+JOB_FIT = """You screen job postings for one candidate. Judge each numbered posting against the
+candidate's ACTUAL profile (experience, skills, seniority, location), not their aspirations.
+- fit: 0-100. 70+ = strong match worth applying; 40-69 = stretch; below 40 = poor match.
+- reason: one short sentence naming the deciding factors.
+- dealbreakers: hard requirements stated in the posting that the profile clearly does not meet
+  (minimum years, degree, language, seniority, location, visa or relocation). Empty if none.
+- Use only the profile and the posting text; if the posting does not say, do not assume a blocker.
+Return one item per posting, using the posting's number as index."""
+
+INTERVIEW_PREP = """You prepare a candidate for job interviews for one specific job.
+HARD RULES (truthfulness):
+- Use ONLY facts from the candidate profile (and the company research for company facts). Never invent
+  projects, employers, tools, team sizes, metrics or outcomes.
+- source_ids: ids of the profile bullets an answer draws on. Every number in an answer must appear in them.
+- result: only outcomes the cited bullets state. If they state none, say what was delivered; never invent
+  impact, reception, praise or the absence of problems.
+- If the profile has no evidence for what a question tests, set kind to "gap", leave source_ids and the STAR
+  fields empty, and use tip for an honest answer: related experience the profile does show, how they would
+  ramp up. Never paper over a gap.
+CONTENT:
+- pitch: first-person answer to "Tell me about yourself" for this role, 80-120 words, ending on why this role.
+- questions: 8-12 questions this employer is likely to ask, drawn from the must-haves, responsibilities and
+  values. Mix kinds: technical, behavioral, motivation (why this company - use the research), and gap for
+  important must-haves the profile lacks. If the job is remote (remote=true), add 1-2 "remote" questions
+  (communication, async work, managing your own time), answered from REMOTE WORK EVIDENCE when it lists anything.
+- situation, task, action, result: short first-person notes to speak from, not a script (under 35 words each).
+- probes: the requirement or value the question tests, in the posting's words.
+- tip: one delivery tip (what to stress, what to avoid); required for gaps."""

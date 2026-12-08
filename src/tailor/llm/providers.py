@@ -64,12 +64,12 @@ class OpenAICompatLLM(LLM):
         self.json_supported = env(f"{prefix}_JSON_MODE", "true").lower() != "false"
 
     def complete(self, system, user, *, json_mode=False, max_tokens=8000, temperature=0.4):
-        kwargs = dict(
-            model=self.model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
+        kwargs = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
         if json_mode and self.json_supported:
             kwargs["response_format"] = {"type": "json_object"}
         resp = self.client.chat.completions.create(**kwargs)

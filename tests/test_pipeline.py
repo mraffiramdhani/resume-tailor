@@ -42,7 +42,7 @@ class FakeLLM(LLM):
                 "rationale": "test"}) + "\n```"
         if "cover letters" in system:
             return json.dumps({"greeting": "Dear Globex Hiring Team,",
-                               "paragraphs": ["Para one – with unicode “quotes”.", "Para two."]})
+                               "paragraphs": ["Para one \u2013 with unicode \u201cquotes\u201d.", "Para two."]})
         if "strict reviewer" in system:
             return json.dumps({"issues": []})
         raise AssertionError(system[:80])
@@ -76,3 +76,20 @@ def test_full_pipeline(home):
     report = (folder / "match_report.md").read_text(encoding="utf-8")
     assert "Kubernetes" in report
     assert store.list_apps()[0]["company"] == "Globex"
+
+
+def test_tailor_saved_job_posting(home):
+    from tailor import pipeline, store
+    from tailor.models import JobLead
+
+    store.save_jobs([JobLead(url="https://jobs.example.com/1", title="Senior Data Engineer", company="Globex",
+                             text="Senior Data Engineer at Globex " * 20)])
+    job_id = store.list_jobs()[0]["id"]
+
+    folder = pipeline.run_job(FakeLLM(), job_id, skip_research=True, log=lambda m: None)
+
+    assert (folder / "resume.pdf").exists()
+    job = store.get_job(job_id)
+    assert job["status"] == "tailored" and job["app_id"] == folder.name
+    assert store.list_jobs() == []  # no longer offered
+    assert store.list_apps()[0]["url"] == "https://jobs.example.com/1"

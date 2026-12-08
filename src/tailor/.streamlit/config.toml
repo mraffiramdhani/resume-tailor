@@ -1,0 +1,45 @@
+# Neo-brutalist theme for `tailor ui`: flat loud colours, black outlines, square corners, heavy type.
+# Hard offset shadows and thick outlines that config can't express live in ../ui.css.
+# Streamlit reads this file because it sits next to ui.py (script-level config).
+
+[theme]
+base = "light"
+primaryColor = "#E4006D"             # hot magenta; white button labels stay readable (4.6:1)
+backgroundColor = "#FFFDF2"          # cream page
+secondaryBackgroundColor = "#FFF1A8" # pale yellow inputs, code blocks
+textColor = "#0A0A0A"
+linkColor = "#1D4ED8"
+borderColor = "#0A0A0A"
+codeTextColor = "#0A0A0A"
+codeBackgroundColor = "#FFF1A8"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "none"
+buttonRadius = "none"
+
+font = "'Space Grotesk':https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&display=swap"
+headingFont = "'Archivo Black':https://fonts.googleapis.com/css2?family=Archivo+Black&display=swap"
+codeFont = "'Space Mono':https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap"
+headingFontWeights = [400, 400, 400, 400, 400, 400]  # Archivo Black has a single (heavy) weight
+baseFontWeight = 500
+
+redColor = "#E5383B"
+orangeColor = "#FF8A00"
+yellowColor = "#FFDE59"
+greenColor = "#00A86B"
+blueColor = "#2B59FF"
+violetColor = "#7B2FF7"
+
+dataframeHeaderBackgroundColor = "#0A0A0A"
+dataframeHeaderTextColor = "#FFFFFF"
+dataframeBorderColor = "#0A0A0A"
+
+[theme.sidebar]
+backgroundColor = "#B8F2E6"          # mint
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0A0A0A"
+linkColor = "#1D4ED8"
+borderColor = "#0A0A0A"
+primaryColor = "#E4006D"
+codeBackgroundColor = "#FFFFFF"
+codeTextColor = "#0A0A0A"

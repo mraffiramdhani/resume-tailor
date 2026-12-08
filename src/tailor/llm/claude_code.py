@@ -10,6 +10,7 @@ API key (CLAUDE_AUTH=api).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -85,10 +86,8 @@ def save_creds(creds: OAuthCreds) -> None:
         "scopes": creds.scopes or oauth.get("scopes", []),
     })
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    try:
+    with contextlib.suppress(OSError):
         os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def refresh(creds: OAuthCreds) -> OAuthCreds:
@@ -182,7 +181,7 @@ class ClaudeCLLLM(LLM):
         cmd = ["claude", "-p", "--output-format", "json", "--model", self.model,
                "--append-system-prompt", "Answer with JSON only when asked; never add commentary."]
         proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
-                              timeout=900)
+                              timeout=900, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"claude CLI failed: {(proc.stderr or proc.stdout)[:400]}")
         out = proc.stdout.strip()
