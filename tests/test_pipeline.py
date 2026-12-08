@@ -93,3 +93,16 @@ def test_tailor_saved_job_posting(home):
     assert job["status"] == "tailored" and job["app_id"] == folder.name
     assert store.list_jobs() == []  # no longer offered
     assert store.list_apps()[0]["url"] == "https://jobs.example.com/1"
+
+
+def test_applications_whose_folder_was_deleted_are_skipped(home):
+    import shutil
+
+    from tailor import pipeline, store
+
+    kept = pipeline.run(FakeLLM(), jd_text="Senior Data Engineer at Globex " * 20, skip_research=True,
+                        log=lambda m: None)
+    gone = pipeline.run(FakeLLM(), jd_text="Senior Data Engineer at Globex " * 20, skip_research=True,
+                        log=lambda m: None)
+    shutil.rmtree(gone)
+    assert [a["id"] for a in store.list_apps()] == [kept.name]

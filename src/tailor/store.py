@@ -52,9 +52,12 @@ def upsert(app_id: str, **fields) -> None:
 
 
 def list_apps() -> list[dict]:
+    """Tracked applications, newest first; rows whose folder was deleted by hand are skipped."""
+    root = applications_dir()
     with _db() as con:
         con.row_factory = sqlite3.Row
-        return [dict(r) for r in con.execute("SELECT * FROM applications ORDER BY created DESC")]
+        rows = con.execute("SELECT * FROM applications ORDER BY created DESC").fetchall()
+    return [dict(r) for r in rows if (root / r["id"]).is_dir()]
 
 
 def resolve(app: str) -> Path:
