@@ -159,7 +159,14 @@ def status(app_id: str, new_status: str = typer.Argument(..., help=" | ".join(st
 def ui(port: int = 8501):
     """Launch the web UI."""
     script = Path(__file__).with_name("ui.py")
-    subprocess.run([sys.executable, "-m", "streamlit", "run", str(script), "--server.port", str(port)])
+    # Skip Streamlit's first-run "enter your email" prompt.
+    creds = Path.home() / ".streamlit" / "credentials.toml"
+    if not creds.exists():
+        creds.parent.mkdir(parents=True, exist_ok=True)
+        creds.write_text('[general]\nemail = ""\n', encoding="utf-8")
+    con.print(f"[green]Starting web UI at http://localhost:{port}[/]  (Ctrl+C to stop)")
+    subprocess.run([sys.executable, "-m", "streamlit", "run", str(script), "--server.port", str(port),
+                    "--browser.gatherUsageStats", "false"])
 
 
 if __name__ == "__main__":
