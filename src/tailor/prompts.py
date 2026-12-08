@@ -30,7 +30,11 @@ HARD RULES (truthfulness):
 - Every bullet must reference the source_id of the profile bullet it is derived from.
   You may rephrase, tighten, reorder, and mirror the job's terminology where it is accurate.
 - Do not add numbers that are not in the source bullet.
-- skills: choose from skills evidenced in the profile, ordered by relevance to the job.
+- Do not add tools, products, services or numbers that appear only in the job posting. If the
+  posting asks for Airflow and the profile never mentions it, it stays out. Skills are filtered
+  automatically, so inventing them only wastes effort.
+- Use the profile's own granularity: "AWS" stays "AWS"; do not expand it into S3/Glue/EMR.
+- skills: only skills the profile evidences, ordered by relevance to the job (max ~12).
 SELECTION:
 - role_id must be a profile role/project id. Include roles in reverse-chronological order.
 - Recent/relevant roles: 3-6 bullets; older/less relevant roles: 1-3 bullets (or omit).
@@ -44,6 +48,8 @@ STYLE:
 COVER_LETTER = """You write concise, specific, non-generic cover letters.
 HARD RULES:
 - Only use facts from the candidate profile and the company research. Never invent achievements.
+- Company facts (products, metrics, initiatives, news) must appear in the research brief. If the
+  brief is thin, write about the role and your own evidence instead of making the company sound good.
 - No cliches ("I am writing to express my interest", "passionate", "team player", "fast-paced").
 STRUCTURE (3-4 paragraphs, 250-350 words total):
 1. Hook: a specific reason this company/role (from research) + who the candidate is in one line.

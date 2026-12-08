@@ -68,7 +68,8 @@ def review(folder: Path, llm: LLM | None, *, profile: Profile | None = None, out
     resume = store.load(folder, "resume.json", ResumeDoc)
     letter = store.load(folder, "cover_letter.json", CoverLetter)
     out = out or store.load(folder, "tailor_output.json", TailorOutput)
-    issues = rule_checks(profile, out, resume, letter)
+    research = store.load(folder, "research.json", CompanyResearch)
+    issues = rule_checks(profile, out, resume, letter, research)
     if llm:
         try:
             issues += llm_review(llm, profile, jd, resume, letter)

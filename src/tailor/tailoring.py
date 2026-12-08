@@ -1,6 +1,7 @@
 """Resume + cover letter generation, assembly and truthfulness checks."""
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from . import prompts
@@ -10,6 +11,41 @@ from .models import (
 )
 from .profile import profile_for_prompt
 from .utils import numbers_in
+
+VENDOR = re.compile(r"^(apache|amazon|google|microsoft|ms|aws)\s+", re.I)
+CAP = re.compile(r"\b[A-Z][A-Za-z0-9+#.]*")
+
+
+def filter_skills(profile: Profile, skills: list[str]) -> tuple[list[str], list[str]]:
+    """Keep only skills the profile actually evidences; returns (kept, dropped)."""
+    corpus = profile.all_text().lower()
+    kept = [s for s in dict.fromkeys(skills) if skill_supported(s, corpus)]
+    dropped = [s for s in dict.fromkeys(skills) if s not in kept]
+    return kept, dropped
+
+
+def skill_supported(skill: str, corpus: str) -> bool:
+    """'Apache Spark' counts if 'spark' appears; 'AWS (S3, Glue)' needs 'aws'."""
+    core = re.sub(r"\(.*?\)", "", skill).strip()
+    for part in re.split(r"[,/&]|\band\b", core):
+        part = VENDOR.sub("", part.strip())
+        if len(part) > 1 and part.lower() in corpus:
+            return True
+    return False
+
+
+def unsupported_terms(text: str, corpus: str) -> set[str]:
+    """Capitalised / acronym tokens that never appear in the source material.
+    Cheap detector for invented tools and product names (S3, Glue, Airflow...)."""
+    found = set()
+    for m in CAP.finditer(text):
+        token = m.group(0).rstrip(".")
+        before = text[: m.start()].rstrip()
+        if len(token) < 2 or not before or before[-1] in ".!?:;\n\"'":  # skip sentence-initial caps
+            continue
+        if token.lower() not in corpus:
+            found.add(token)
+    return found
 
 
 def _context(profile: Profile, jd: JobPosting, research: CompanyResearch | None) -> str:
@@ -54,9 +90,11 @@ def assemble_resume(profile: Profile, out: TailorOutput) -> ResumeDoc:
             ))
         return res
 
+    kept_skills, _ = filter_skills(profile, out.skills)
+
     contact = [x for x in (profile.email, profile.phone, profile.location, *profile.links) if x]
     return ResumeDoc(
-        name=profile.name, contact=contact, headline=out.headline, summary=out.summary, skills=out.skills,
+        name=profile.name, contact=contact, headline=out.headline, summary=out.summary, skills=kept_skills,
         experience=entries(out.experience), projects=entries(out.projects),
         education=[
             DocEntry(heading=e.degree or e.institution, subheading=e.institution if e.degree else "",
@@ -79,8 +117,8 @@ def write_cover_letter(llm: LLM, profile: Profile, jd: JobPosting, research: Com
 
 
 # ---------------- Checks ----------------
-def rule_checks(profile: Profile, out: TailorOutput | None, resume: ResumeDoc, letter: CoverLetter | None
-                ) -> list[ReviewIssue]:
+def rule_checks(profile: Profile, out: TailorOutput | None, resume: ResumeDoc, letter: CoverLetter | None,
+                research: CompanyResearch | None = None) -> list[ReviewIssue]:
     issues: list[ReviewIssue] = []
     bullets = profile.bullet_index()
     role_ids = {r.id for r in profile.roles()}
@@ -99,27 +137,48 @@ def rule_checks(profile: Profile, out: TailorOutput | None, resume: ResumeDoc, l
                     issues.append(ReviewIssue(severity="warning", location=s.role_id,
                                               message=f"Bullet {b.source_id} moved from another role."))
 
+    _, dropped = filter_skills(profile, out.skills) if out else ([], [])
+    if dropped:
+        issues.append(ReviewIssue(severity="info", location="resume > skills",
+                                  message=f"Dropped skills not evidenced in the profile: {', '.join(dropped)}"))
+
     for e in [*resume.experience, *resume.projects]:
         for i, b in enumerate(e.bullets, 1):
+            loc = f"resume > {e.subheading or e.heading} > bullet {i}"
             src = bullets.get(b.source_id)
             if src:
                 extra = numbers_in(b.text) - numbers_in(src[1].text)
                 if extra:
-                    issues.append(ReviewIssue(
-                        severity="error", location=f"resume > {e.subheading or e.heading} > bullet {i}",
-                        message=f"Numbers not in source bullet: {', '.join(sorted(extra))}"))
-
-    for sk in resume.skills:
-        if sk.lower() not in corpus:
-            issues.append(ReviewIssue(severity="warning", location="resume > skills",
-                                      message=f"Skill '{sk}' not found verbatim in profile - verify."))
+                    issues.append(ReviewIssue(severity="error", location=loc,
+                                              message=f"Numbers not in source bullet: {', '.join(sorted(extra))}"))
+                allowed = corpus + " " + (research.model_dump_json().lower() if research else "")
+                invented = unsupported_terms(b.text, allowed) - unsupported_terms(src[1].text, allowed)
+                if invented:
+                    issues.append(ReviewIssue(severity="error", location=loc,
+                                              message=f"Names/tools that are not in profile or research: "
+                                                      f"{', '.join(sorted(invented))}"))
 
     if letter:
-        extra = numbers_in(letter.plain_text()) - numbers_in(profile.all_text())
+        research_corpus = corpus + " " + (research.model_dump_json().lower() if research else "")
+        text = " ".join(letter.paragraphs)  # greeting/closing are form, not claims
+        extra = numbers_in(text) - numbers_in(profile.all_text())
         extra -= {str(date.today().year)}
         if extra:
-            issues.append(ReviewIssue(severity="warning", location="cover letter",
-                                      message=f"Numbers not found in profile: {', '.join(sorted(extra))}"))
+            in_research = numbers_in(research.model_dump_json() if research else "")
+            invented = extra - in_research
+            if invented:
+                issues.append(ReviewIssue(severity="error", location="cover letter",
+                                          message=f"Numbers claiming impact but absent from profile and research: "
+                                                  f"{', '.join(sorted(invented))}"))
+            loose = extra & in_research
+            if loose:
+                issues.append(ReviewIssue(severity="warning", location="cover letter",
+                                          message=f"Company numbers - double-check the source: {', '.join(sorted(loose))}"))
+        invented = unsupported_terms(text, research_corpus)
+        if invented:
+            issues.append(ReviewIssue(severity="error", location="cover letter",
+                                      message=f"Names/tools not found in profile or research: "
+                                              f"{', '.join(sorted(invented))}"))
     return issues
 
 

@@ -93,6 +93,8 @@ class CompanyResearch(BaseModel):
         default_factory=list, description="Ways the candidate can connect to the company"
     )
     interview_questions: list[str] = Field(default_factory=list, description="Smart questions to ask them")
+    unverified: list[str] = Field(
+        default_factory=list, description="Claims dropped because no source supported them")
     sources: list[Source] = Field(default_factory=list)
 
 

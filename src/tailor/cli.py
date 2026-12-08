@@ -12,7 +12,7 @@ from rich.table import Table
 
 from . import pipeline, store
 from .config import profile_path
-from .llm import available_providers, get_provider
+from .llm import get_provider, provider_status
 
 app = typer.Typer(help="Research a company and tailor your resume + cover letter.", no_args_is_help=True)
 con = Console()
@@ -23,11 +23,41 @@ ModelOpt = typer.Option(None, "--model", "-m", help="Override the provider's mod
 
 @app.command()
 def providers():
-    """Show configured LLM providers."""
-    t = Table("provider", "configured")
-    for name, ok in available_providers().items():
-        t.add_row(name, "[green]yes[/]" if ok else "[red]no (set API key in .env)[/]")
+    """Show which auth each provider will use."""
+    t = Table("provider", "auth", "ready")
+    for name, (mode, ok) in provider_status().items():
+        t.add_row(name, mode, "[green]yes[/]" if ok else "[red]no[/]")
     con.print(t)
+    con.print("[dim]claude: your `claude` login (CLAUDE_AUTH=oauth|cli|api)"
+              "  gemini: your Google account (GEMINI_AUTH=oauth|api)[/]")
+
+
+@app.command()
+def login(provider: str = typer.Argument("gemini", help="gemini | claude")):
+    """Sign in with your Google account (Gemini), or check your Claude Code login."""
+    if provider.lower().startswith("g"):
+        from .llm.gemini_oauth import creds_file, login as google_login
+
+        
+        creds = google_login(log=con.print)
+        con.print(f"[green]Signed in as a Google account[/] ({creds_file()})")
+    elif provider.lower().startswith("c"):
+        from .llm.claude_code import ClaudeCodeLLM, cli_available, credentials_path, load_creds
+
+        creds = load_creds()
+        if creds is None:
+            con.print(f"[yellow]No credentials at {credentials_path()}[/]")
+            if not cli_available():
+                con.print("Install Claude Code and run [bold]claude[/] to log in.")
+                raise typer.Exit(1)
+            con.print("Run [bold]claude[/] and use /login - the CLI writes the credentials this tool reuses.")
+            raise typer.Exit(1)
+        with con.status("Checking your Claude Code token..."):
+            ClaudeCodeLLM().complete("", "Reply with OK.", max_tokens=8, temperature=0)
+        con.print(f"[green]Claude Code login works[/] ({credentials_path()})")
+    else:
+        con.print("[red]Use `tailor login gemini` or `tailor login claude`[/]")
+        raise typer.Exit(1)
 
 
 @app.command()

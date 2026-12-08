@@ -10,7 +10,7 @@ import yaml
 
 from tailor import pipeline, store
 from tailor.config import env, profile_path
-from tailor.llm import available_providers, get_provider
+from tailor.llm import get_provider, provider_status
 from tailor.models import CoverLetter, Profile, ResumeDoc, TBullet
 from tailor.profile import assign_ids, import_resume, save_profile
 
@@ -19,14 +19,16 @@ st.set_page_config(page_title="Resume Tailor", page_icon="📄", layout="wide")
 # ---------------- Sidebar: provider ----------------
 with st.sidebar:
     st.title("📄 Resume Tailor")
-    provs = available_providers()
-    names = list(provs)
+    status = provider_status()
+    names = list(status)
     default = env("DEFAULT_PROVIDER", "claude")
-    provider = st.selectbox("LLM provider", names, index=names.index(default) if default in names else 0,
-                            format_func=lambda n: f"{n} {'✅' if provs[n] else '⚠️ no key'}")
+    provider = st.selectbox(
+        "LLM provider", names, index=names.index(default) if default in names else 0,
+        format_func=lambda n: f"{n} - {status[n][0]} {'(ready)' if status[n][1] else '(not signed in)'}")
     model = st.text_input("Model override (optional)", "")
     review_provider = st.selectbox("Review with (2nd opinion)", ["same"] + names)
-    st.caption("Configure keys in `.env`. Profile: " + str(profile_path()))
+    st.caption("Claude uses your `claude` login, Gemini your Google account. "
+               "Profile: " + str(profile_path()))
 
 
 def llm():

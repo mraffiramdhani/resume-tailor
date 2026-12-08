@@ -8,7 +8,7 @@ class ClaudeLLM(LLM):
     name = "claude"
 
     def __init__(self, model: str | None = None):
-        super().__init__(model or env("ANTHROPIC_MODEL", "claude-sonnet-4-5"))
+        super().__init__(model or env("ANTHROPIC_MODEL", "claude-sonnet-4-6"))
         import anthropic
 
         self.client = anthropic.Anthropic(api_key=env("ANTHROPIC_API_KEY") or None)

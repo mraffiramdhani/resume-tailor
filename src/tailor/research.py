@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin, urlparse
 
@@ -12,6 +13,7 @@ from . import prompts
 from .config import env
 from .llm import LLM, structured
 from .models import CompanyResearch, JobPosting, Profile
+from .utils import numbers_in
 from .profile import profile_for_prompt
 
 UA = (
@@ -19,6 +21,18 @@ UA = (
     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 )
 SUBPAGES = ["", "about", "about-us", "company", "careers", "mission", "values", "blog", "news", "newsroom", "press"]
+GENERIC = {"the", "and", "group", "inc", "ltd", "llc", "corp", "company", "technologies", "labs", "systems", "gmbh"}
+
+
+def company_keys(company: str) -> list[str]:
+    """Distinctive words of the company name, used to verify we scraped the right site."""
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", company.lower()) if len(w) > 3 and w not in GENERIC]
+    return words or [company.lower().strip()]
+
+
+def mentions_company(text: str, keys: list[str]) -> bool:
+    low = text.lower()
+    return any(k in low for k in keys)
 
 
 def fetch_text(url: str, max_chars: int = 12000, timeout: float = 15) -> str:
@@ -103,15 +117,21 @@ def gather_sources(company: str, website: str, log=print) -> tuple[list[dict], s
         log(f"Reading {len(urls)} pages on {base}...")
         with ThreadPoolExecutor(max_workers=6) as ex:
             texts = list(ex.map(lambda u: fetch_text(u, 6000), urls))
+        keys = company_keys(company)
         seen = set()
         for u, t in zip(urls, texts):
             if len(t) > 200 and t[:500] not in seen:
+                if not mentions_company(t, keys):
+                    log(f"      skipped {u} (page never mentions '{company}')")
+                    continue
                 seen.add(t[:500])
                 sources.append({"title": f"Company site: {urlparse(u).path or '/'}", "url": u, "content": t})
 
     log("Searching recent news...")
+    keys = company_keys(company)
     for r in _search(f"{company}", n=8, news=True):
-        sources.append({"title": r["title"], "url": r["url"], "content": r["snippet"]})
+        if mentions_company(r["title"] + " " + r["snippet"], keys):
+            sources.append({"title": r["title"], "url": r["url"], "content": r["snippet"]})
     log("Searching culture / tech / reviews...")
     for q in (f"{company} engineering blog tech stack", f"{company} culture values employees"):
         for r in _search(q, n=4):
@@ -123,6 +143,8 @@ def research_company(llm: LLM, jd: JobPosting, profile: Profile, *, website: str
                      ) -> tuple[CompanyResearch, list[dict]]:
     sources, website = gather_sources(jd.company, website or jd.company_url, log=log)
     log(f"Summarising {len(sources)} sources...")
+    if not sources:
+        log("      no company sources found - the brief will rely on the job posting only")
     material = "\n\n".join(
         f"[{i}] {s['title']} <{s['url']}>\n{s['content'][:5000]}" for i, s in enumerate(sources, 1)
     )[:60000] or "(no sources found - rely on the job posting only)"
@@ -132,7 +154,34 @@ def research_company(llm: LLM, jd: JobPosting, profile: Profile, *, website: str
     )
     res = structured(llm, prompts.RESEARCH, user, CompanyResearch)
     res.website = res.website or website
+    res = sanitize_research(res, material, numbers_in(profile.all_text()), log=log)
     return res, sources
+
+
+def sanitize_research(res: CompanyResearch, material: str, extra_numbers: set[str] | None = None,
+                      log=print) -> CompanyResearch:
+    """Drop research claims whose numbers appear nowhere in the fetched sources.
+    This keeps a wrong/irrelevant website from seeding invented company facts.
+    Numbers the candidate can legitimately cite (their own achievements) are allowed."""
+    src_numbers = numbers_in(material) | (extra_numbers or set())
+    dropped: list[str] = []
+
+    def ok(text: str) -> bool:
+        return not (numbers_in(text) - src_numbers)
+
+    for field in ("recent_news", "products", "challenges_or_priorities", "talking_points",
+                  "tech_stack", "culture_values", "interview_questions"):
+        kept = []
+        for item in getattr(res, field):
+            (kept if ok(item) else dropped).append(item)
+        setattr(res, field, kept)
+    if res.overview and not ok(res.overview):
+        dropped.append(res.overview[:140] + "...")
+        res.overview = ""
+    res.unverified = dropped
+    if dropped:
+        log(f"      dropped {len(dropped)} research claim(s) with unsourced numbers")
+    return res
 
 
 def research_brief_md(r: CompanyResearch, jd: JobPosting) -> str:
@@ -150,6 +199,7 @@ def research_brief_md(r: CompanyResearch, jd: JobPosting) -> str:
         sec("Priorities / challenges", r.challenges_or_priorities),
         sec("Your talking points", r.talking_points),
         sec("Questions to ask them", r.interview_questions),
+        sec("Unverified claims (dropped)", r.unverified),
         sec("Sources", [f"[{s.title or s.url}]({s.url})" for s in r.sources]),
     ])
 
