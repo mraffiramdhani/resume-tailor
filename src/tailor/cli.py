@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.table import Table
+
+from . import pipeline, store
+from .config import profile_path
+from .llm import available_providers, get_provider
+
+app = typer.Typer(help="Research a company and tailor your resume + cover letter.", no_args_is_help=True)
+con = Console()
+
+ProviderOpt = typer.Option(None, "--provider", "-p", help="claude | gemini | deepseek (default: DEFAULT_PROVIDER)")
+ModelOpt = typer.Option(None, "--model", "-m", help="Override the provider's model")
+
+
+@app.command()
+def providers():
+    """Show configured LLM providers."""
+    t = Table("provider", "configured")
+    for name, ok in available_providers().items():
+        t.add_row(name, "[green]yes[/]" if ok else "[red]no (set API key in .env)[/]")
+    con.print(t)
+
+
+@app.command()
+def init(resume: Path = typer.Argument(..., exists=True, help="Your resume PDF (or .md/.txt)"),
+         provider: Optional[str] = ProviderOpt, model: Optional[str] = ModelOpt,
+         force: bool = typer.Option(False, "--force", help="Overwrite existing profile.yaml")):
+    """Import your resume into profile.yaml (your editable master profile)."""
+    from .profile import import_resume, save_profile
+
+    if profile_path().exists() and not force:
+        con.print(f"[yellow]{profile_path()} exists. Use --force to overwrite.[/]")
+        raise typer.Exit(1)
+    llm = get_provider(provider, model)
+    with con.status(f"Extracting profile with {llm}..."):
+        prof = import_resume(llm, resume)
+    path = save_profile(prof)
+    n = sum(len(r.bullets) for r in prof.roles())
+    con.print(f"[green]Saved {path}[/] - {len(prof.experience)} roles, {len(prof.projects)} projects, {n} bullets.")
+    con.print("Review it, fix anything wrong, and add extra facts to [bold]extra_notes[/].")
+
+
+@app.command()
+def apply(job: str = typer.Argument("", help="Job posting URL (or omit and use --jd-file)"),
+          jd_file: Optional[Path] = typer.Option(None, "--jd-file", "-f", exists=True, help="Job description text file"),
+          website: str = typer.Option("", "--website", "-w", help="Company website (auto-detected if omitted)"),
+          instructions: str = typer.Option("", "--note", "-n", help="Extra instructions, e.g. 'emphasise leadership'"),
+          no_research: bool = typer.Option(False, "--no-research", help="Skip web research"),
+          no_review: bool = typer.Option(False, "--no-review", help="Skip LLM review pass (rule checks still run)"),
+          review_provider: Optional[str] = typer.Option(None, "--review-provider", help="Use a different LLM to review"),
+          provider: Optional[str] = ProviderOpt, model: Optional[str] = ModelOpt):
+    """Research the company and generate a tailored resume + cover letter."""
+    text = jd_file.read_text(encoding="utf-8") if jd_file else ""
+    if not job and not text:
+        con.print("[red]Give a job URL or --jd-file[/]")
+        raise typer.Exit(1)
+    llm = get_provider(provider, model)
+    rev = get_provider(review_provider) if review_provider else None
+    folder = pipeline.run(llm, jd_url=job, jd_text=text, website=website, skip_research=no_research,
+                          deep_review=not no_review, instructions=instructions, review_llm=rev,
+                          log=lambda m: con.print(m))
+    con.print(Markdown((folder / "review.md").read_text(encoding="utf-8")))
+    con.print(f"\n[bold green]Files in {folder}[/]")
+
+
+@app.command()
+def regen(app_id: str = typer.Argument(..., help="Application folder (or unique part of its name)"),
+          what: str = typer.Argument(..., help="research | resume | letter"),
+          instructions: str = typer.Option("", "--note", "-n"),
+          provider: Optional[str] = ProviderOpt, model: Optional[str] = ModelOpt):
+    """Regenerate one part of an application (with optional new instructions)."""
+    folder = store.resolve(app_id)
+    pipeline.regenerate(folder, get_provider(provider, model), what, instructions, log=lambda m: con.print(m))
+    con.print(f"[green]Regenerated {what} in {folder}[/]")
+
+
+@app.command()
+def export(app_id: str = typer.Argument(..., help="Application folder (or unique part of its name)")):
+    """Re-export DOCX/PDF after hand-editing resume.json / cover_letter.json."""
+    folder = store.resolve(app_id)
+    pipeline.review(folder, None)
+    for p in pipeline.export(folder):
+        con.print(f"[green]{p}[/]")
+
+
+@app.command("list")
+def list_cmd():
+    """List tracked applications."""
+    t = Table("id", "company", "title", "status", "match %", "created")
+    for a in store.list_apps():
+        t.add_row(a["id"], a["company"] or "", a["title"] or "", a["status"] or "",
+                  f"{a['score']:.0f}" if a["score"] is not None else "", (a["created"] or "")[:10])
+    con.print(t)
+
+
+@app.command()
+def status(app_id: str, new_status: str = typer.Argument(..., help=" | ".join(store.STATUSES))):
+    """Update an application's status."""
+    if new_status not in store.STATUSES:
+        raise typer.BadParameter(f"Use one of {store.STATUSES}")
+    store.upsert(store.resolve(app_id).name, status=new_status)
+    con.print("[green]Updated[/]")
+
+
+@app.command()
+def ui(port: int = 8501):
+    """Launch the web UI."""
+    script = Path(__file__).with_name("ui.py")
+    subprocess.run([sys.executable, "-m", "streamlit", "run", str(script), "--server.port", str(port)])
+
+
+if __name__ == "__main__":
+    app()
