@@ -46,6 +46,17 @@ LINKEDIN_POSTING = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{}"
 _LI_CARD = re.compile(r'data-entity-urn="urn:li:jobPosting:(\d+)"(.*?)(?=data-entity-urn="urn:li:jobPosting:|\Z)',
                       re.DOTALL)
 
+# We Work Remotely: the latest postings plus the developer categories (each feed holds only its newest items).
+WWR_CATEGORIES = ("front-end", "back-end", "full-stack")
+WWR_FEEDS = ["https://weworkremotely.com/remote-jobs.rss",
+             *(f"https://weworkremotely.com/categories/remote-{c}-programming-jobs.rss" for c in WWR_CATEGORIES)]
+HN_SEARCH = "https://hn.algolia.com/api/v1/search_by_date"
+HN_ITEM = "https://hn.algolia.com/api/v1/items/{}"
+HN_NOT_REMOTE = re.compile(r"\b(hybrid|onsite|on-site|in[- ]person|in[- ]office)\b", re.IGNORECASE)
+HN_REMOTE_WORDS = re.compile(r"\b(remote|fully|only|ok|friendly|first|preferred|possible)\b|[^\w\s.]", re.IGNORECASE)
+_RSS_ITEM = re.compile(r"<item\b[^>]*>(.*?)</item>", re.DOTALL)
+_RSS_FIELD = re.compile(r"<([\w:]+)[^>]*>(.*?)</\1>", re.DOTALL)
+
 
 # ---------------- What to search for ----------------
 @dataclass
@@ -317,9 +328,107 @@ def remoteok(plan: SearchPlan) -> list[JobLead]:
     ]
 
 
+def rss_items(xml: str) -> list[dict[str, str]]:
+    """An RSS feed's items as {tag: text}. Regex-based because some boards publish feeds that are not
+    well-formed XML; CDATA is unwrapped as is, other text is entity-decoded."""
+    items = []
+    for body in _RSS_ITEM.findall(xml):
+        fields: dict[str, str] = {}
+        for tag, raw in _RSS_FIELD.findall(body):
+            value = raw.strip()
+            cdata = value.startswith("<![CDATA[") and value.endswith("]]>")
+            fields.setdefault(tag, value[9:-3].strip() if cdata else html.unescape(value))
+        items.append(fields)
+    return items
+
+
+def weworkremotely(plan: SearchPlan) -> list[JobLead]:
+    """We Work Remotely's public RSS feeds (remote roles only)."""
+    if not plan.remote:
+        return []
+    leads = []
+    for feed in WWR_FEEDS:
+        for item in rss_items(_get(feed).text):
+            company, _, title = _clean(item.get("title", "")).partition(": ")
+            region = _clean(item.get("region", ""))
+            if title and item.get("link") and remote_allowed(region, plan):
+                leads.append(JobLead(url=item["link"].split("?", 1)[0], title=title, company=company,
+                                     location=f"Remote ({region})" if region else "Remote", source="weworkremotely",
+                                     text=html_to_text(item.get("description", ""))))
+    return leads
+
+
+def realworkfromanywhere(plan: SearchPlan) -> list[JobLead]:
+    """Real Work From Anywhere's RSS feed: every posting is open worldwide."""
+    if not plan.remote:
+        return []
+    leads = []
+    for item in rss_items(_get("https://www.realworkfromanywhere.com/rss.xml").text):
+        company = _clean(item.get("author", ""))
+        title = _clean(item.get("title", ""))
+        if company and title.lower().endswith(f" at {company.lower()}"):
+            title = title[: -len(company) - 4]
+        title = re.sub(r"\s*\((?:fully )?remote\)", "", title, flags=re.IGNORECASE).strip()
+        if title and item.get("link"):
+            leads.append(JobLead(url=item["link"], title=title, company=company, location="Remote (anywhere)",
+                                 source="realworkfromanywhere", text=html_to_text(item.get("description", ""))))
+    return leads
+
+
+def workingnomads(plan: SearchPlan) -> list[JobLead]:
+    """Working Nomads' public job feed (remote roles only)."""
+    if not plan.remote:
+        return []
+    return [
+        JobLead(url=j["url"], title=j.get("title", ""), company=j.get("company_name", ""), source="workingnomads",
+                location=f"Remote ({j['location']})" if j.get("location") else "Remote",
+                text=html_to_text(j.get("description", "")))
+        for j in _get("https://www.workingnomads.com/api/exposed_jobs/").json()
+        if j.get("url") and remote_allowed(j.get("location", ""), plan)
+    ]
+
+
+def hn_remote_ok(part: str, plan: SearchPlan) -> bool:
+    """A 'REMOTE (...)' field of a Who-is-hiring header: hybrid/onsite never counts; a bare 'REMOTE' does;
+    otherwise what it limits remote work to must allow the candidate ('REMOTE (US)' does not, '(worldwide)' does)."""
+    if HN_NOT_REMOTE.search(part):
+        return False
+    scope = re.sub(r"\s+", " ", HN_REMOTE_WORDS.sub(" ", part)).strip()
+    return remote_allowed(scope, plan)
+
+
+def hn_lead(post: dict, plan: SearchPlan) -> JobLead | None:
+    """One top-level Who-is-hiring comment, usually 'Company | Role | Location | REMOTE | ...' on its first line.
+    Kept when it is remote and open to the candidate, or names the candidate's country."""
+    text = html_to_text(post.get("text", "").replace("<p>", "\n"))
+    header = text.split("\n", 1)[0].strip("* ")
+    parts = [p.strip() for p in header.split("|") if p.strip()]
+    if len(parts) < 2:
+        return None
+    remote = next((p for p in parts if "remote" in p.lower() and hn_remote_ok(p, plan)), None) if plan.remote else None
+    local = next((p for p in parts if plan.location and plan.location.lower() in p.lower()), None)
+    if not (remote or local):
+        return None
+    return JobLead(url=f"https://news.ycombinator.com/item?id={post['id']}",
+                   title=max(parts[1:], key=lambda p: title_match(p, plan.titles)),
+                   company=re.sub(r"\s*\(.*?\)\s*$", "", parts[0]), location=remote or local,
+                   source="hackernews", text=text)
+
+
+def hackernews(plan: SearchPlan) -> list[JobLead]:
+    """The latest 'Ask HN: Who is hiring?' thread, through Hacker News' official Algolia API."""
+    hits = _get(HN_SEARCH, tags="story,author_whoishiring", hitsPerPage=5).json()["hits"]
+    story = next((h for h in hits if h.get("title", "").startswith("Ask HN: Who is hiring")), None)
+    if story is None:
+        return []
+    posts = _get(HN_ITEM.format(story["objectID"])).json().get("children", [])
+    return [lead for post in posts if post.get("text") and (lead := hn_lead(post, plan))]
+
+
 SOURCES: dict[str, Callable[[SearchPlan], list[JobLead]]] = {
     "linkedin": linkedin, "jobstreet": jobstreet, "glints": glints, "kalibrr": kalibrr,
-    "ats": ats, "remotive": remotive, "remoteok": remoteok,
+    "ats": ats, "remotive": remotive, "remoteok": remoteok, "weworkremotely": weworkremotely,
+    "realworkfromanywhere": realworkfromanywhere, "workingnomads": workingnomads, "hackernews": hackernews,
 }
 
 

@@ -73,7 +73,13 @@ most recent role titles - in your profile's country, plus remote roles open to i
 | `glints` | Glints search pages | Indonesia, Singapore, Vietnam, Malaysia, Taiwan |
 | `kalibrr` | Kalibrr's job board API | Indonesia, Philippines |
 | `ats` | Greenhouse / Lever / SmartRecruiters career pages via the web search backend | everywhere |
-| `remotive`, `remoteok` | public remote-job APIs | remote roles whose location allows your country, "worldwide" or a `JOB_REGIONS` entry |
+| `remotive`, `remoteok`, `workingnomads` | public remote-job APIs | remote roles whose location allows your country, "worldwide" or a `JOB_REGIONS` entry |
+| `weworkremotely` | We Work Remotely RSS: latest postings + front-end, back-end and full-stack categories | remote roles whose region allows you ("Anywhere in the World", your country, `JOB_REGIONS`) |
+| `realworkfromanywhere` | Real Work From Anywhere RSS | remote roles open worldwide only |
+| `hackernews` | the latest "Ask HN: Who is hiring?" thread via HN's official API | posts marked remote with no region limit or one that allows you (`REMOTE (US)` and hybrid are skipped), and posts naming your country |
+
+The remote boards come from [awesome-remote-job](https://github.com/lukasz-madon/awesome-remote-job#job-boards);
+only boards with a public API or feed are crawled.
 
 Each posting is downloaded and scored 0-100 against your profile: 40% title similarity, 60% how many of your
 profile's skills it mentions. `--check N` additionally asks your LLM to rate the top N for fit and flag

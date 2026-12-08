@@ -137,3 +137,89 @@ def test_llm_fit_check_reorders_and_survives_a_plain_recrawl(home, boards):
 
     jobs.find_jobs(PROFILE, sources=SOURCES, log=lambda m: None)  # no LLM this time
     assert [r["fit"] for r in store.list_jobs()] == [90, 20]
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+        self.text = body if isinstance(body, str) else json.dumps(body)
+
+    def json(self):
+        return json.loads(self.text)
+
+
+@pytest.fixture
+def feeds(monkeypatch):
+    """Serves canned board responses by URL; returns the dict to fill."""
+    served: dict[str, object] = {}
+    monkeypatch.setattr(jobs, "_get", lambda url, **params: FakeResponse(served[url]))
+    return served
+
+
+def test_rss_items_tolerate_cdata_entities_and_broken_xml():
+    xml = ('<rss><channel><item><title><![CDATA[Dev at A & B]]></title><link>https://x/1?utm=rss</link>'
+           '<media:content url="https://img?a=1&b=2" /><description>&lt;p&gt;Hi &amp; bye&lt;/p&gt;</description>'
+           '</item><item><title>Second</title></item></channel></rss>')
+    first, second = jobs.rss_items(xml)
+    assert first == {"title": "Dev at A & B", "link": "https://x/1?utm=rss", "description": "<p>Hi & bye</p>"}
+    assert second == {"title": "Second"}
+
+
+def test_weworkremotely_splits_company_and_keeps_regions_open_to_the_candidate(feeds):
+    item = ("<item><title>{t}</title><region>{r}</region><link>https://weworkremotely.com/remote-jobs/{s}"
+            "?utm_source=rss</link><description><![CDATA[<p>{d}</p>]]></description></item>")
+    rss = "<rss><channel>" + "".join(item.format(t=t, r=r, s=s, d=STRONG) for t, r, s in [
+        ("Acme: Senior Frontend Developer", "Anywhere in the World", "acme-fe"),
+        ("Beta: Frontend Developer", "USA Only", "beta-fe")]) + "</channel></rss>"
+    for url in jobs.WWR_FEEDS:
+        feeds[url] = rss
+    leads = jobs.weworkremotely(jobs.plan_from_profile(PROFILE))
+    assert {(x.company, x.title, x.url, x.location) for x in leads} == {
+        ("Acme", "Senior Frontend Developer", "https://weworkremotely.com/remote-jobs/acme-fe",
+         "Remote (Anywhere in the World)")}
+    assert leads[0].text.startswith("We build with React")
+    assert jobs.weworkremotely(jobs.plan_from_profile(PROFILE, remote=False)) == []
+
+
+def test_realworkfromanywhere_cleans_titles(feeds):
+    feeds["https://www.realworkfromanywhere.com/rss.xml"] = (
+        "<rss><item><title><![CDATA[Frontend Developer (Remote) at Nimbus Labs]]></title>"
+        "<link>https://www.realworkfromanywhere.com/jobs/fe-nimbus-1</link>"
+        "<author><![CDATA[Nimbus Labs]]></author><description><![CDATA[<p>Build UIs</p>]]></description></item></rss>")
+    (lead,) = jobs.realworkfromanywhere(jobs.plan_from_profile(PROFILE))
+    assert (lead.title, lead.company, lead.location) == ("Frontend Developer", "Nimbus Labs", "Remote (anywhere)")
+
+
+def test_workingnomads_filters_by_location(feeds):
+    feeds["https://www.workingnomads.com/api/exposed_jobs/"] = [
+        {"url": "https://wn/1", "title": "Frontend Developer", "company_name": "A", "location": "Global",
+         "description": "<p>React</p>"},
+        {"url": "https://wn/2", "title": "Frontend Developer", "company_name": "B", "location": "USA"},
+    ]
+    assert [x.url for x in jobs.workingnomads(jobs.plan_from_profile(PROFILE))] == ["https://wn/1"]
+
+
+@pytest.mark.parametrize(("header", "kept"), [
+    ("We The Flywheel | Senior Frontend Engineer | REMOTE (worldwide) | Contract", True),
+    ("Grist Labs | Frontend Developer | Full-time | REMOTE", True),
+    ("Nimbus | Frontend Developer | Jakarta, Indonesia | ONSITE", True),
+    ("Tasig | Frontend Developer | REMOTE (US; East Coast time preferred) | 2027", False),
+    ("Coveo | Frontend Developer | Canada, US | Hybrid/Remote", False),
+    ("Furnace | Frontend Developer | Cape Coral, FL (mostly in person, some remote)", False),
+    ("Technical Sales Manager", False),
+])
+def test_hacker_news_headers(header, kept):
+    lead = jobs.hn_lead({"id": 7, "text": f"{header}<p>{STRONG}"}, jobs.plan_from_profile(PROFILE))
+    assert (lead is not None) is kept
+    if lead:
+        assert lead.title.endswith("Frontend Engineer") or lead.title == "Frontend Developer"
+        assert lead.url == "https://news.ycombinator.com/item?id=7" and lead.text.endswith(STRONG.strip())
+
+
+def test_hacker_news_reads_the_latest_who_is_hiring_thread(feeds):
+    feeds[jobs.HN_SEARCH] = {"hits": [{"title": "Ask HN: Who wants to be hired? (December 2026)", "objectID": "1"},
+                                      {"title": "Ask HN: Who is hiring? (December 2026)", "objectID": "2"}]}
+    feeds[jobs.HN_ITEM.format("2")] = {"children": [
+        {"id": 3, "text": f"Acme (YC W24) | Frontend Developer | REMOTE<p>{STRONG}"}, {"id": 4, "text": None}]}
+    (lead,) = jobs.hackernews(jobs.plan_from_profile(PROFILE))
+    assert (lead.company, lead.location, lead.source) == ("Acme", "REMOTE", "hackernews")
