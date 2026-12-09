@@ -27,8 +27,16 @@ def extract_json(raw: str):
     return json.loads(s[start : end + 1])
 
 
-NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+NUM_RE = re.compile(r"\d+(?:[.,]\d+)*(?:[kKmM]\b)?")
 
 
 def numbers_in(text: str) -> set[str]:
-    return {n.replace(",", "") for n in NUM_RE.findall(text)}
+    """Numbers as written, thousands separators dropped; '90K' and '90,000' are both '90000', '1.2M' is '1200000'."""
+    out = set()
+    for raw in NUM_RE.findall(text):
+        num = raw.replace(",", "")
+        if num[-1] in "kKmM":
+            value = float(num[:-1]) * (1_000 if num[-1] in "kK" else 1_000_000)
+            num = str(int(value)) if value.is_integer() else str(value)
+        out.add(num)
+    return out

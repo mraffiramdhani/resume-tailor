@@ -5,11 +5,11 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from . import interview, store
+from . import interview, outreach, store
 from .export import export_all
 from .llm import LLM
 from .models import CompanyResearch, CoverLetter, JobPosting, Profile, ResumeDoc, TailorOutput
-from .profile import load_profile
+from .profile import load_profile, profile_warnings
 from .research import dump_sources, parse_job, research_brief_md, research_company
 from .tailoring import issues_md, llm_review, match_report, rule_checks, tailor_resume, write_cover_letter
 
@@ -24,6 +24,8 @@ def run(llm: LLM, *, jd_url: str = "", jd_text: str = "", website: str = "", com
         deep_review: bool = True, instructions: str = "", profile: Profile | None = None,
         review_llm: LLM | None = None, log: Log = print) -> Path:
     profile = profile or load_profile()
+    for w in profile_warnings(profile):
+        log(f"      ! profile: {w}")
 
     log(f"[1/6] Parsing job posting with {llm}...")
     jd, raw = parse_job(llm, url=jd_url, text=jd_text)
@@ -126,18 +128,31 @@ def regenerate(folder: Path, llm: LLM, what: str, instructions: str = "", log: L
     export(folder)
 
 
-def interview_prep(folder: Path, llm: LLM, instructions: str = "", log: Log = print) -> Path:
-    """Likely interview questions with STAR answers from the profile; writes interview_prep.md and returns it."""
-    profile = load_profile()
+def _application_inputs(folder: Path) -> tuple[Profile, JobPosting, CompanyResearch | None, ResumeDoc | None]:
     jd = store.load(folder, "jd.json", JobPosting)
     if jd is None:
         raise FileNotFoundError(f"No jd.json in {folder}")
-    research = store.load(folder, "research.json", CompanyResearch)
+    return (load_profile(), jd, store.load(folder, "research.json", CompanyResearch),
+            store.load(folder, "resume.json", ResumeDoc))
+
+
+def interview_prep(folder: Path, llm: LLM, instructions: str = "", log: Log = print) -> Path:
+    """Likely interview questions with STAR answers from the profile; writes interview_prep.md and returns it."""
+    profile, jd, research, resume = _application_inputs(folder)
     log(f"Preparing interview questions with {llm}...")
-    prep = interview.prepare(llm, profile, jd, research, store.load(folder, "resume.json", ResumeDoc), instructions)
+    prep = interview.prepare(llm, profile, jd, research, resume, instructions)
     warnings = interview.check_prep(profile, prep, research)
     store.save(folder, "interview_prep.json", prep)
     return store.save(folder, "interview_prep.md", interview.prep_md(prep, profile, jd, research, warnings))
+
+
+def reach_out(folder: Path, llm: LLM, instructions: str = "", log: Log = print) -> Path:
+    """LinkedIn connection note, referral ask and follow-up email; writes outreach.md and returns it."""
+    profile, jd, research, resume = _application_inputs(folder)
+    log(f"Writing outreach messages with {llm}...")
+    out = outreach.write(llm, profile, jd, research, resume, instructions)
+    store.save(folder, "outreach.json", out)
+    return store.save(folder, "outreach.md", outreach.outreach_md(out, jd, outreach.check(profile, jd, research, out)))
 
 
 def export(folder: Path) -> list[Path]:

@@ -198,6 +198,14 @@ class InterviewPrep(BaseModel):
     questions: list[PrepQuestion] = Field(default_factory=list)
 
 
+# ---------- Outreach (`tailor reach`) ----------
+class Outreach(BaseModel):
+    connection_note: str = Field(description="LinkedIn connection request note, at most 200 characters")
+    referral_message: str = Field(description="Message to someone at the company about the role / a referral")
+    follow_up_subject: str = ""
+    follow_up_email: str = Field(description="Short email to the hiring manager after applying")
+
+
 # ---------- Job discovery (`tailor find`) ----------
 class JobLead(BaseModel):
     url: str

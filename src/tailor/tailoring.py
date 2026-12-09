@@ -18,6 +18,7 @@ from .models import (
     TailorOutput,
 )
 from .profile import profile_for_prompt
+from .softskills import evidence as soft_evidence, posting_soft_skills
 from .utils import numbers_in
 
 VENDOR = re.compile(r"^(apache|amazon|google|microsoft|ms|aws)\s+", re.IGNORECASE)
@@ -83,6 +84,13 @@ def job_context(profile: Profile, jd: JobPosting, research: CompanyResearch | No
         ev = remote_evidence(profile)
         ctx += "\n\nREMOTE WORK EVIDENCE (profile ids; the job is remote):\n" + (
             "\n".join(f"- {i}: {desc}" for i, desc in ev) or "(none - do not claim remote experience)")
+    asked = posting_soft_skills(jd)
+    if asked:
+        rows = []
+        for skill in asked:
+            ids = [i for i, _ in soft_evidence(profile, skill)]
+            rows.append(f"- {skill.name}: {', '.join(ids[:8]) if ids else 'no example in the profile - do not claim it'}")
+        ctx += "\n\nSOFT SKILLS THE POSTING ASKS FOR (profile ids that show each):\n" + "\n".join(rows)
     return ctx
 
 
@@ -308,6 +316,7 @@ def match_report(profile: Profile, jd: JobPosting, resume: ResumeDoc) -> tuple[s
     lines.append("")
     if jd.remote:
         lines += remote_section(profile, resume)
+    lines += soft_skill_section(profile, jd, resume)
     return "\n".join(lines), score
 
 
@@ -323,6 +332,30 @@ def remote_section(profile: Profile, resume: ResumeDoc) -> list[str]:
     used |= {b.source_id for e in [*resume.experience, *resume.projects] for b in e.bullets}
     lines.append("| Evidence | In resume |\n|---|---|")
     lines += [f"| {desc.replace('|', '/')} | {'yes' if i in used else 'ADD? no'} |" for i, desc in ev]
+    lines.append("")
+    return lines
+
+
+def soft_skill_section(profile: Profile, jd: JobPosting, resume: ResumeDoc) -> list[str]:
+    """Soft skills the posting asks for, and which resume bullet shows each (shown, not claimed)."""
+    asked = posting_soft_skills(jd)
+    if not asked:
+        return []
+    used = {b.source_id: b.text for e in [*resume.experience, *resume.projects] for b in e.bullets}
+    lines = ["## Soft skills\n_Shown by what a bullet says you did, not by adjectives._\n",
+             "| Asked for | Shown by |\n|---|---|"]
+    for skill in asked:
+        ev = soft_evidence(profile, skill)
+        in_resume = next((i for i, _ in ev if i in used), None)
+        if skill.whole_profile:
+            shown = f"OK {ev[0][1]}" if ev else "GAP not in your profile"
+        elif in_resume:
+            shown = f"OK \"{used[in_resume]}\""
+        elif ev:
+            shown = f"ADD? not in this resume; your profile has \"{ev[0][1]}\""
+        else:
+            shown = "GAP no bullet in your profile shows it - add one if you have an example"
+        lines.append(f"| {skill.name} | {shown.replace('|', '/')} |")
     lines.append("")
     return lines
 

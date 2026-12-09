@@ -29,6 +29,7 @@ uv run tailor list
 uv run tailor regen acme resume -n "shorter, one page"
 uv run tailor export acme                        # after editing resume.json / cover_letter.json
 uv run tailor prep acme -n "technical round"     # interview prep for an application
+uv run tailor reach acme                         # LinkedIn note, referral ask and follow-up email
 uv run tailor status acme applied
 uv run tailor ui                                 # web UI at http://localhost:8501
 ```
@@ -41,7 +42,8 @@ JD (URL/text) -> parse -> company research (site pages + news + search) -> tailo
 
 Each application gets a folder in `applications/<date>-<company>-<role>/`:
 `research_brief.md`, `match_report.md`, `review.md`, `resume.{json,docx,pdf}`,
-`cover_letter.{json,docx,pdf}`, `jd.json`, `sources.json`, and `interview_prep.{md,json}` once you run `tailor prep`.
+`cover_letter.{json,docx,pdf}`, `jd.json`, `sources.json`, and `interview_prep.{md,json}` / `outreach.{md,json}` once
+you run `tailor prep` / `tailor reach`.
 
 **Remote roles.** A posting is treated as remote when it says so (or its location is "Remote"/"Anywhere", not
 hybrid). Remote employers look for proof you work well remotely, so the resume then prefers your remote evidence:
@@ -49,6 +51,17 @@ roles whose location, employer or title says remote/freelance, and bullets about
 time-zone, freelance or open-source work. The cover letter gives one proof point from it, and the match report gets
 a **Remote work** section showing which evidence made it into the resume. With no evidence in the profile, nothing
 remote is claimed and the report tells you to add it if you have some.
+
+**Soft skills.** Communication, collaboration, ownership, self-management, problem solving, mentoring, time
+management, attention to detail, adaptability and English are recognised in the posting by their usual wording.
+A soft skill counts as shown only when a bullet says what you did ("presented to stakeholders", "debugged",
+"mentored"; a freelance or founder role counts as self-management) - never by adjectives like "great communicator".
+The resume keeps a bullet that shows each one the posting asks for, the cover letter shows one or two through an
+example, and the match report's **Soft skills** section lists the bullet that shows each, or "GAP" when no bullet in
+your profile does.
+
+**Profile check.** `tailor init`, `tailor apply` and the Profile tab warn when the profile has no email, LinkedIn,
+GitHub/GitLab or portfolio link - hiring managers look candidates up before inviting them.
 
 ## Interview prep
 `tailor prep <app>` (or the **Interview prep** tab of an application) writes `interview_prep.md`:
@@ -61,6 +74,16 @@ remote is claimed and the report tells you to add it if you have some.
 
 Same guardrails as the resume: unknown bullet ids are dropped, and numbers that aren't in the cited bullets (or the
 profile/research, when nothing is cited) are flagged under the answer.
+
+## Outreach
+`tailor reach <app>` (or the **Outreach** tab, with copy buttons) writes `outreach.md`:
+- a LinkedIn connection note, checked against the 200-character limit of free accounts (Premium allows 300);
+- a short message to someone at the company asking about the team or a referral - many roles are filled before
+  they are advertised;
+- a follow-up email to the hiring manager, to send about a week after you apply.
+
+They use the hiring manager's name when the posting gives one, otherwise a `[Name]` placeholder. Numbers and names
+that are not in your profile, the posting or the research are flagged under the message.
 
 ## Finding jobs
 `tailor find` (or the **Find jobs** tab) searches for your target titles - by default your profile headline and
@@ -77,6 +100,8 @@ most recent role titles - in your profile's country, plus remote roles open to i
 | `weworkremotely` | We Work Remotely RSS: latest postings + front-end, back-end and full-stack categories | remote roles whose region allows you ("Anywhere in the World", your country, `JOB_REGIONS`) |
 | `realworkfromanywhere` | Real Work From Anywhere RSS | remote roles open worldwide only |
 | `hackernews` | the latest "Ask HN: Who is hiring?" thread via HN's official API | posts marked remote with no region limit or one that allows you (`REMOTE (US)` and hybrid are skipped), and posts naming your country |
+| `himalayas` | [Himalayas](https://himalayas.app) remote-jobs search API, per target title | postings open to your country or worldwide; set `HIMALAYAS_API_KEY` (free) for a higher rate limit |
+| `companies` | public job boards (Greenhouse, Lever, Ashby APIs) of 56 remote-first employers from the list's "Companies with remote DNA" - GitLab, Canonical, 1Password, Zapier, Mozilla... | relevant titles that are remote and open to you, or in your country; add employers with `JOB_COMPANIES` |
 
 The remote boards come from [awesome-remote-job](https://github.com/lukasz-madon/awesome-remote-job#job-boards);
 only boards with a public API or feed are crawled.
@@ -89,7 +114,8 @@ tailor are skipped in later searches. Boards change their pages - a source that 
 `tailor gaps` (or **Show skill gaps** under the saved matches) reads every saved posting you haven't ignored and
 lists the tools and skills that many companies ask for but your profile doesn't list - "not in profile", or "in
 profile, not a listed skill" when only a bullet mentions it - with an example line from a posting. Fields of study
-are listed separately, and your own skills are ranked by how many companies ask for them. Counts are per company,
+are listed separately, and your own skills are ranked by how many companies ask for them. Soft skills the postings
+ask for are listed with the profile bullet that shows each, or "nothing yet". Counts are per company,
 so one employer's many postings don't dominate. If you have used a listed tool, add it to `profile.yaml`; if not,
 it is a candidate to learn.
 

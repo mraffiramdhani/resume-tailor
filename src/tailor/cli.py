@@ -73,7 +73,7 @@ def init(resume: Path = typer.Argument(..., exists=True, help="Your resume PDF (
          provider: str | None = ProviderOpt, model: str | None = ModelOpt,
          force: bool = typer.Option(False, "--force", help="Overwrite existing profile.yaml")):
     """Import your resume into profile.yaml (your editable master profile)."""
-    from .profile import import_resume, save_profile
+    from .profile import import_resume, profile_warnings, save_profile
 
     if profile_path().exists() and not force:
         con.print(f"[yellow]{profile_path()} exists. Use --force to overwrite.[/]")
@@ -85,6 +85,8 @@ def init(resume: Path = typer.Argument(..., exists=True, help="Your resume PDF (
     n = sum(len(r.bullets) for r in prof.roles())
     con.print(f"[green]Saved {path}[/] - {len(prof.experience)} roles, {len(prof.projects)} projects, {n} bullets.")
     con.print("Review it, fix anything wrong, and add extra facts to [bold]extra_notes[/].")
+    for w in profile_warnings(prof):
+        con.print(f"[yellow]! {w}[/]")
 
 
 @app.command()
@@ -215,8 +217,17 @@ def gaps(top: int = typer.Option(25, "--top", help="How many terms to list"),
     for skill, n in rep.strengths:
         t.add_row(escape(skill), share(n))
     con.print(t)
+    if rep.soft:
+        t = Table("soft skill", "companies", "shown in your profile by", title="Soft skills companies ask for",
+                  title_justify="left", box=None, header_style="bold")
+        t.columns[2].overflow = "fold"
+        for s in rep.soft:
+            t.add_row(escape(s.skill), share(s.companies),
+                      f"[green]{escape(s.shown_by)}[/]" if s.shown_by else "[red]nothing yet[/]")
+        con.print("", t)
     con.print("\n[dim]Used one of these? Add it to profile.yaml (skills, or a bullet that shows it) - your resumes and "
-              "match scores pick it up. Never used it? It is a candidate to learn.[/]")
+              "match scores pick it up. Never used it? It is a candidate to learn. A soft skill counts when a bullet "
+              "says what you did (presented, mentored, debugged...), not when it is claimed.[/]")
 
 
 @app.command()
@@ -237,6 +248,17 @@ def prep(app_id: str = typer.Argument(..., help="Application folder (or unique p
     """Interview prep: likely questions with STAR answers from your profile, a pitch and a call checklist."""
     folder = store.resolve(app_id)
     path = pipeline.interview_prep(folder, get_provider(provider, model), instructions, log=con.print)
+    con.print(Markdown(path.read_text(encoding="utf-8")))
+    con.print(f"\n[bold green]Saved {path}[/]")
+
+
+@app.command()
+def reach(app_id: str = typer.Argument(..., help="Application folder (or unique part of its name)"),
+          instructions: str = typer.Option("", "--note", "-n", help="Extra instructions, e.g. 'we met at JSConf'"),
+          provider: str | None = ProviderOpt, model: str | None = ModelOpt):
+    """Outreach for an application: LinkedIn connection note, referral ask and follow-up email."""
+    folder = store.resolve(app_id)
+    path = pipeline.reach_out(folder, get_provider(provider, model), instructions, log=con.print)
     con.print(Markdown(path.read_text(encoding="utf-8")))
     con.print(f"\n[bold green]Saved {path}[/]")
 

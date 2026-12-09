@@ -106,3 +106,14 @@ def test_applications_whose_folder_was_deleted_are_skipped(home):
                         log=lambda m: None)
     shutil.rmtree(gone)
     assert [a["id"] for a in store.list_apps()] == [kept.name]
+
+
+def test_profile_warnings_name_missing_online_presence():
+    from tailor.profile import profile_warnings
+
+    bare = Profile(name="No Links", email="a@b.c")
+    assert [w.split(" - ")[0] for w in profile_warnings(bare)] == [
+        "No LinkedIn link", "No GitHub/GitLab link", "No portfolio or personal site"]
+    full = bare.model_copy(update={"links": ["https://www.linkedin.com/in/x", "github.com/x", "https://x.dev"]})
+    assert profile_warnings(full) == []
+    assert profile_warnings(full.model_copy(update={"email": ""}))[0].startswith("No email address")

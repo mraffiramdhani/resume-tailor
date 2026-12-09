@@ -10,11 +10,11 @@ import streamlit as st
 import yaml
 from pydantic import ValidationError
 
-from tailor import gaps, jobs, pipeline, store
+from tailor import gaps, jobs, outreach, pipeline, store
 from tailor.config import env, profile_path
 from tailor.llm import get_provider, provider_status
-from tailor.models import CoverLetter, Profile, ResumeDoc, TBullet
-from tailor.profile import assign_ids, import_resume, load_profile, save_profile
+from tailor.models import CompanyResearch, CoverLetter, JobPosting, Outreach, Profile, ResumeDoc, TBullet
+from tailor.profile import assign_ids, import_resume, load_profile, profile_warnings, save_profile
 
 st.set_page_config(page_title="Resume Tailor", page_icon="📄", layout="wide")
 # Neo-brutalist look: colours, fonts and square corners come from .streamlit/config.toml; ui.css adds the thick
@@ -75,6 +75,11 @@ with tab_profile:
                 st.success("Saved.")
             except (yaml.YAMLError, ValidationError) as e:
                 st.error(f"Invalid profile: {e}")
+        try:
+            for w in profile_warnings(load_profile()):
+                st.warning(w)
+        except (yaml.YAMLError, ValidationError):
+            pass  # a hand-edited file that does not parse; the editor above shows its text
     else:
         st.info("No profile yet - upload your resume above.")
 
@@ -210,6 +215,15 @@ with tab_find:
                                                for s, n in report.strengths]),
                                  hide_index=True, alt="Profile skills ranked by how many companies ask for them",
                                  column_config={"share": share_col})
+                if report.soft:
+                    st.markdown("**Soft skills companies ask for** - shown by what a bullet says you did, not claimed")
+                    st.dataframe(pd.DataFrame([{
+                        "soft skill": s.skill, "share": 100 * s.companies / report.companies,
+                        "shown in your profile by": s.shown_by or "nothing yet - add a bullet with an example",
+                        "asked like": s.example} for s in report.soft]),
+                        hide_index=True, alt="Soft skills the saved postings ask for and the profile bullets that show them",
+                        column_config={"share": share_col,
+                                       "shown in your profile by": st.column_config.TextColumn(width="large")})
 
 # ---------------- Applications ----------------
 with tab_apps:
@@ -239,8 +253,9 @@ with tab_apps:
             if p.exists():
                 col.download_button(f"⬇ {fn}", p.read_bytes(), file_name=f"{app_id}-{fn}", key=f"dl-{fn}")
 
-        t_brief, t_res, t_cl, t_rev, t_match, t_prep, t_jd = st.tabs(
-            ["Research brief", "Resume", "Cover letter", "Review", "Match report", "Interview prep", "Job posting"])
+        t_brief, t_res, t_cl, t_rev, t_match, t_prep, t_reach, t_jd = st.tabs(
+            ["Research brief", "Resume", "Cover letter", "Review", "Match report", "Interview prep", "Outreach",
+             "Job posting"])
 
         def md(name):
             p = folder / name
@@ -323,6 +338,32 @@ with tab_apps:
                          type="secondary" if prep_md.exists() else "primary"):
                 with st.spinner("Preparing..."):
                     pipeline.interview_prep(folder, llm(), note_p, log=lambda m: None)
+                st.rerun()
+
+        with t_reach:
+            sent = store.load(folder, "outreach.json", Outreach)
+            job = store.load(folder, "jd.json", JobPosting)
+            if sent and job:
+                warns = outreach.check(load_profile(), job, store.load(folder, "research.json", CompanyResearch), sent)
+                for key, label, text in (
+                        ("connection_note", f"LinkedIn connection note ({len(sent.connection_note)}/"
+                                            f"{outreach.NOTE_LIMIT} characters)", sent.connection_note),
+                        ("referral_message", f"Message to someone at {job.company} (about the team, or a referral)",
+                         sent.referral_message),
+                        ("follow_up_email", "Follow-up email, about a week after applying",
+                         f"Subject: {sent.follow_up_subject}\n\n{sent.follow_up_email}")):
+                    st.markdown(f"**{label}**")
+                    st.code(text, language=None, wrap_lines=True)
+                    for w in warns.get(key, []):
+                        st.warning(w)
+            else:
+                st.caption("A LinkedIn connection note, a message asking someone at the company about the team or a "
+                           "referral, and a follow-up email - written from your profile and the research.")
+            note_o = st.text_input("Instructions (optional), e.g. 'we met at JSConf Asia'", key="no")
+            if st.button("🔁 Rewrite outreach" if sent else "✉️ Write outreach messages",
+                         type="secondary" if sent else "primary"):
+                with st.spinner("Writing..."):
+                    pipeline.reach_out(folder, llm(), note_o, log=lambda m: None)
                 st.rerun()
 
         with t_jd:

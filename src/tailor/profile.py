@@ -68,3 +68,21 @@ def load_profile(path: Path | None = None) -> Profile:
 
 def profile_for_prompt(profile: Profile) -> str:
     return yaml.safe_dump(profile.model_dump(mode="json"), sort_keys=False, allow_unicode=True, width=120)
+
+
+CODE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org")
+
+
+def profile_warnings(profile: Profile) -> list[str]:
+    """Online-presence gaps: hiring managers look candidates up, so missing links cost interviews."""
+    links = [link.lower() for link in profile.links]
+    out = []
+    if not profile.email:
+        out.append("No email address in the profile - employers need a way to reach you.")
+    if not any("linkedin.com" in link for link in links):
+        out.append("No LinkedIn link - most hiring managers look you up there; add your profile URL to `links`.")
+    if not any(host in link for link in links for host in CODE_HOSTS):
+        out.append("No GitHub/GitLab link - for technical roles, public code is often checked before an interview.")
+    if not any("linkedin.com" not in link and not any(host in link for host in CODE_HOSTS) for link in links):
+        out.append("No portfolio or personal site - a page showing your work helps, especially for remote roles.")
+    return out

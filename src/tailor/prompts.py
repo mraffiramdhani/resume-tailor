@@ -43,6 +43,9 @@ SELECTION:
 - Remote job (remote=true): remote employers look for proof the candidate works well remotely. Prefer the
   relevant items under REMOTE WORK EVIDENCE and keep at least one if any exist; the summary may mention
   remote/distributed work only when that evidence exists.
+- Soft skills: for each entry under SOFT SKILLS THE POSTING ASKS FOR, keep a relevant bullet from its ids so the
+  resume shows it in action. Show, never claim: no "excellent communicator" or "team player" adjectives in
+  bullets or summary. Skills marked "no example" stay out.
 STYLE:
 - Strong action verbs, outcome first, concise (ideally under 30 words per bullet).
 - Naturally include the job's ATS keywords where truthful.
@@ -62,6 +65,8 @@ STRUCTURE (3-4 paragraphs, 250-350 words total):
 Remote job (remote=true): if REMOTE WORK EVIDENCE lists anything, one proof point shows how the candidate works
 remotely (communication, async work, self-direction), using only that evidence. If it lists nothing, do not claim
 remote experience.
+Soft skills: show one or two entries of SOFT SKILLS THE POSTING ASKS FOR through a concrete example from their ids
+(what the candidate did), never as adjectives; skip the ones marked "no example".
 Greeting: use the hiring manager's name if known, else "Dear <Company> Hiring Team,"."""
 
 REVIEW = """You are a strict reviewer checking a tailored resume and cover letter for truthfulness.
@@ -97,6 +102,24 @@ CONTENT:
   values. Mix kinds: technical, behavioral, motivation (why this company - use the research), and gap for
   important must-haves the profile lacks. If the job is remote (remote=true), add 1-2 "remote" questions
   (communication, async work, managing your own time), answered from REMOTE WORK EVIDENCE when it lists anything.
+- Behavioral questions cover the SOFT SKILLS THE POSTING ASKS FOR, answered from their ids; a skill marked
+  "no example" becomes a gap question.
 - situation, task, action, result: short first-person notes to speak from, not a script (under 35 words each).
 - probes: the requirement or value the question tests, in the posting's words.
 - tip: one delivery tip (what to stress, what to avoid); required for gaps."""
+
+OUTREACH = """You write short outreach messages for one job application, in the candidate's own voice (first person).
+HARD RULES:
+- Only facts from the candidate profile; company facts only from the company research. Never invent achievements,
+  numbers, mutual connections, earlier contact or that the candidate already applied unless the task says so.
+- Address the hiring manager by name if the posting gives one; otherwise write the placeholder [Name].
+- No cliches or filler: "I hope this finds you well", "I came across", "passionate", "I'd love to pick your brain".
+- Show soft skills through what the candidate did (SOFT SKILLS ids), never as adjectives.
+MESSAGES:
+- connection_note: LinkedIn connection request, at most 200 characters (the free-account limit): who the candidate
+  is, the role, one concrete hook. No links.
+- referral_message: 80-130 words to someone who works at the company (not the hiring manager): who the candidate
+  is, one proof point matching the role's key need, one specific thing about the company from the research, and a
+  small ask that is easy to decline (a short call about the team, or whether they would refer them).
+- follow_up_subject + follow_up_email: 70-120 words to the hiring manager a week after applying: the role, the
+  strongest proof point, what they would bring in the first months, a polite close. Sign with the candidate's name."""

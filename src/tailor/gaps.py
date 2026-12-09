@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from . import store
 from .jobs import profile_skills, skill_patterns
 from .models import Profile
+from .softskills import SOFT_SKILLS, evidence as soft_evidence
 from .tailoring import STOPWORDS, VENDOR
 
 # A word that looks like a name: 'Docker', 'Next.js', 'C#', 'CI/CD', or 'jQuery' / 'iOS' style.
@@ -60,6 +61,20 @@ class GapReport:
     gaps: list[GapTerm] = field(default_factory=list)
     degrees: list[GapTerm] = field(default_factory=list)  # fields of study the postings ask for
     strengths: list[tuple[str, int]] = field(default_factory=list)  # (profile skill, companies asking for it)
+    soft: list[SoftGap] = field(default_factory=list)  # soft skills the postings ask for
+
+
+@dataclass
+class SoftGap:
+    skill: str
+    companies: int
+    example: str  # how one posting asks for it
+    shown_by: str  # what in the profile shows it ("" = nothing yet)
+
+
+def _snippet(text: str, start: int, end: int, width: int = 60) -> str:
+    a, b = max(0, start - width), min(len(text), end + width)
+    return ("..." if a else "") + re.sub(r"\s+", " ", text[a:b]).strip() + ("..." if b < len(text) else "")
 
 
 def term_key(term: str) -> str:
@@ -165,8 +180,22 @@ def skill_gaps(profile: Profile, postings: list[dict], *, min_share: float = 0.1
         hits = {company_of[p["url"]] for p in postings if pattern.search(f"{p['title']}\n{p['text']}".lower())}
         strengths.append((skill, len(hits)))
     strengths.sort(key=lambda s: (-s[1], s[0].lower()))
+
+    soft = []
+    for skill in SOFT_SKILLS:
+        asking, sample = set(), ""
+        for p in postings:
+            m = skill.asks.search(p["text"] or "")
+            if m:
+                asking.add(company_of[p["url"]])
+                sample = sample or _snippet(p["text"], m.start(), m.end())
+        if len(asking) >= need:
+            shown = soft_evidence(profile, skill)
+            soft.append(SoftGap(skill=skill.name, companies=len(asking), example=sample,
+                                shown_by=shown[0][1] if shown else ""))
+    soft.sort(key=lambda s: (-s.companies, s.skill))
     return GapReport(postings=len(postings), companies=n_companies, gaps=gaps[:top], degrees=degrees[:top],
-                     strengths=strengths)
+                     strengths=strengths, soft=soft)
 
 
 def saved_postings() -> list[dict]:
