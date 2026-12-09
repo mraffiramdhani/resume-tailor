@@ -223,3 +223,68 @@ def test_hacker_news_reads_the_latest_who_is_hiring_thread(feeds):
         {"id": 3, "text": f"Acme (YC W24) | Frontend Developer | REMOTE<p>{STRONG}"}, {"id": 4, "text": None}]}
     (lead,) = jobs.hackernews(jobs.plan_from_profile(PROFILE))
     assert (lead.company, lead.location, lead.source) == ("Acme", "REMOTE", "hackernews")
+
+
+@pytest.mark.parametrize(("where", "ok"), [
+    ("Home based - Worldwide", True), ("Remote", True), ("Remote - Indonesia", True), ("Anywhere", True),
+    ("Home based - EMEA", False), ("Remote, US", False), ("Hybrid - Remote", False), ("US- REMOTE", False)])
+def test_remote_scope_of_a_location_field(where, ok):
+    assert jobs.remote_scope_ok(where, jobs.plan_from_profile(PROFILE)) is ok
+
+
+def test_himalayas_searches_each_title_for_the_candidates_country(feeds, monkeypatch):
+    seen = []
+
+    def fake_get(url, headers=None, **params):
+        seen.append(params)
+        return FakeResponse({"jobs": [
+            {"guid": "https://himalayas.app/companies/a/jobs/fe", "title": "Frontend Developer", "companyName": "A",
+             "locationRestrictions": ["Indonesia"], "description": "<p>React</p>"},
+            {"guid": "https://himalayas.app/companies/b/jobs/fe", "title": "Frontend Developer", "companyName": "B",
+             "locationRestrictions": [], "description": "<p>React</p>"},
+            {"guid": "https://himalayas.app/companies/c/jobs/fe", "title": "Frontend Developer", "companyName": "C",
+             "locationRestrictions": ["United States"]},
+        ]})
+
+    monkeypatch.setattr(jobs, "_get", fake_get)
+    plan = jobs.plan_from_profile(PROFILE)
+    leads = jobs.himalayas(plan)
+    assert [p["q"] for p in seen] == plan.titles  # a short page ends the title's search
+    assert all(p["country"] == "Indonesia" and p["ai_training"] == "hide" for p in seen)
+    assert {(x.company, x.location) for x in leads} == {("A", "Remote (Indonesia)"), ("B", "Remote (anywhere)")}
+
+
+def test_company_boards_read_greenhouse_lever_and_ashby(feeds, monkeypatch):
+    monkeypatch.setattr(jobs, "REMOTE_COMPANIES", [("Gh", "greenhouse", "gh"), ("Lv", "lever", "lv"),
+                                                   ("Ab", "ashby", "ab"), ("Gone", "greenhouse", "gone")])
+    feeds[jobs.GREENHOUSE.format("gh")] = {"jobs": [
+        {"id": 1, "title": "Frontend Developer", "location": {"name": "Home based - Worldwide"},
+         "absolute_url": "https://gh/1"},
+        {"id": 2, "title": "Frontend Developer", "location": {"name": "Remote - US"}, "absolute_url": "https://gh/2"},
+        {"id": 3, "title": "Sales Manager", "location": {"name": "Remote"}, "absolute_url": "https://gh/3"}]}
+    feeds[jobs.GREENHOUSE.format("gh") + "/1"] = {"content": "&lt;p&gt;React and TypeScript&lt;/p&gt;"}
+    feeds[jobs.LEVER.format("lv")] = [
+        {"text": "Frontend Developer", "workplaceType": "onsite", "hostedUrl": "https://lv/1",
+         "categories": {"location": "Jakarta, Indonesia"}, "descriptionPlain": "Build UIs",
+         "lists": [{"text": "Requirements", "content": "<li>React</li>"}]},
+        {"text": "Frontend Developer", "workplaceType": "onsite", "hostedUrl": "https://lv/2",
+         "categories": {"location": "Berlin"}}]
+    feeds[jobs.ASHBY.format("ab")] = {"jobs": [
+        {"title": "Frontend Developer", "location": "Indonesia", "isRemote": True, "workplaceType": "Remote",
+         "jobUrl": "https://ab/1", "descriptionPlain": "React"},
+        {"title": "Frontend Developer", "location": "Singapore", "isRemote": True, "workplaceType": "Hybrid",
+         "jobUrl": "https://ab/2"},
+        {"title": "Frontend Developer", "location": "Remote", "isListed": False, "jobUrl": "https://ab/3"}]}
+    leads = {x.url: x for x in jobs.companies(jobs.plan_from_profile(PROFILE))}  # "gone" has no feed: skipped
+    assert sorted(leads) == ["https://ab/1", "https://gh/1", "https://lv/1"]
+    assert leads["https://gh/1"].text == "React and TypeScript" and leads["https://gh/1"].company == "Gh"
+    assert leads["https://lv/1"].location == "Jakarta, Indonesia" and "- React" in leads["https://lv/1"].text
+    assert leads["https://ab/1"].location == "Remote (Indonesia)"
+
+
+def test_job_companies_adds_boards_and_rejects_bad_entries(monkeypatch):
+    monkeypatch.setenv("JOB_COMPANIES", "greenhouse:acme, ashby:beta")
+    assert jobs.company_boards()[-2:] == [("acme", "greenhouse", "acme"), ("beta", "ashby", "beta")]
+    monkeypatch.setenv("JOB_COMPANIES", "workday:acme")
+    with pytest.raises(ValueError, match="greenhouse:<board>"):
+        jobs.company_boards()

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import prompts, store
+from .companies import REMOTE_COMPANIES
 from .config import env
 from .llm import LLM, structured
 from .models import JobFitList, JobLead, Profile
@@ -52,8 +53,15 @@ WWR_FEEDS = ["https://weworkremotely.com/remote-jobs.rss",
              *(f"https://weworkremotely.com/categories/remote-{c}-programming-jobs.rss" for c in WWR_CATEGORIES)]
 HN_SEARCH = "https://hn.algolia.com/api/v1/search_by_date"
 HN_ITEM = "https://hn.algolia.com/api/v1/items/{}"
-HN_NOT_REMOTE = re.compile(r"\b(hybrid|onsite|on-site|in[- ]person|in[- ]office)\b", re.IGNORECASE)
-HN_REMOTE_WORDS = re.compile(r"\b(remote|fully|only|ok|friendly|first|preferred|possible)\b|[^\w\s.]", re.IGNORECASE)
+HIMALAYAS_SEARCH = "https://himalayas.app/jobs/api/search"
+HIMALAYAS_PAGE = 20  # search results per page
+GREENHOUSE = "https://boards-api.greenhouse.io/v1/boards/{}/jobs"
+LEVER = "https://api.lever.co/v0/postings/{}"
+ASHBY = "https://api.ashbyhq.com/posting-api/job-board/{}"
+NOT_REMOTE = re.compile(r"\b(hybrid|onsite|on-site|in[- ]person|in[- ]office)\b", re.IGNORECASE)
+REMOTE_HINT = re.compile(r"\b(remote|home[- ]based|anywhere|work from home)\b", re.IGNORECASE)
+REMOTE_WORDS = re.compile(r"\b(remote|fully|only|ok|friendly|first|preferred|possible|home|based)\b|[^\w\s.]",
+                          re.IGNORECASE)
 _RSS_ITEM = re.compile(r"<item\b[^>]*>(.*?)</item>", re.DOTALL)
 _RSS_FIELD = re.compile(r"<([\w:]+)[^>]*>(.*?)</\1>", re.DOTALL)
 
@@ -155,8 +163,9 @@ def score_lead(lead: JobLead, titles: list[str], patterns: dict[str, re.Pattern]
 
 
 # ---------------- Sources ----------------
-def _get(url: str, **params) -> httpx.Response:
-    r = httpx.get(url, params=params or None, headers=HEADERS, follow_redirects=True, timeout=30)
+def _get(url: str, headers: dict[str, str] | None = None, **params) -> httpx.Response:
+    r = httpx.get(url, params=params or None, headers={**HEADERS, **(headers or {})}, follow_redirects=True,
+                  timeout=30)
     r.raise_for_status()
     return r
 
@@ -388,12 +397,12 @@ def workingnomads(plan: SearchPlan) -> list[JobLead]:
     ]
 
 
-def hn_remote_ok(part: str, plan: SearchPlan) -> bool:
-    """A 'REMOTE (...)' field of a Who-is-hiring header: hybrid/onsite never counts; a bare 'REMOTE' does;
-    otherwise what it limits remote work to must allow the candidate ('REMOTE (US)' does not, '(worldwide)' does)."""
-    if HN_NOT_REMOTE.search(part):
+def remote_scope_ok(where: str, plan: SearchPlan) -> bool:
+    """A remote role's location field ('REMOTE (worldwide)', 'Remote - US', 'Home based - EMEA'): hybrid/onsite never
+    counts; a bare 'Remote' does; otherwise what remains must allow the candidate ('US' does not, 'worldwide' does)."""
+    if NOT_REMOTE.search(where):
         return False
-    scope = re.sub(r"\s+", " ", HN_REMOTE_WORDS.sub(" ", part)).strip()
+    scope = re.sub(r"\s+", " ", REMOTE_WORDS.sub(" ", where)).strip()
     return remote_allowed(scope, plan)
 
 
@@ -405,7 +414,7 @@ def hn_lead(post: dict, plan: SearchPlan) -> JobLead | None:
     parts = [p.strip() for p in header.split("|") if p.strip()]
     if len(parts) < 2:
         return None
-    remote = next((p for p in parts if "remote" in p.lower() and hn_remote_ok(p, plan)), None) if plan.remote else None
+    remote = next((p for p in parts if "remote" in p.lower() and remote_scope_ok(p, plan)), None) if plan.remote else None
     local = next((p for p in parts if plan.location and plan.location.lower() in p.lower()), None)
     if not (remote or local):
         return None
@@ -425,10 +434,134 @@ def hackernews(plan: SearchPlan) -> list[JobLead]:
     return [lead for post in posts if post.get("text") and (lead := hn_lead(post, plan))]
 
 
+def himalayas(plan: SearchPlan, pages: int = 2) -> list[JobLead]:
+    """Himalayas' remote-jobs search API: each target title, limited to postings open to the candidate's country
+    (or worldwide). Free; HIMALAYAS_API_KEY raises the shared rate limit. Postings keep their himalayas.app link,
+    as Himalayas asks."""
+    if not plan.remote:
+        return []
+    key = env("HIMALAYAS_API_KEY")
+    headers = {"Authorization": f"Bearer {key}"} if key else None
+    where = {"country": plan.location} if plan.location else {"worldwide": "true"}
+    leads = []
+    for title in plan.titles:
+        for page in range(1, pages + 1):
+            found = _get(HIMALAYAS_SEARCH, headers=headers, q=title, page=page, ai_training="hide", **where).json()
+            for j in found["jobs"]:
+                limits = j.get("locationRestrictions") or []
+                if not j.get("guid") or not remote_allowed(", ".join(limits), plan):
+                    continue
+                if not limits:
+                    label = "Remote (anywhere)"
+                elif len(limits) > 3:
+                    label = f"Remote ({len(limits)} countries incl. {plan.location or limits[0]})"
+                else:
+                    label = f"Remote ({', '.join(limits)})"
+                leads.append(JobLead(url=j["guid"], title=j.get("title", ""), company=j.get("companyName", ""),
+                                     location=label, source="himalayas", text=html_to_text(j.get("description", ""))))
+            if len(found["jobs"]) < HIMALAYAS_PAGE:
+                break
+    return leads
+
+
+def company_boards() -> list[tuple[str, str, str]]:
+    """(name, ats, board): the built-in remote-first employers plus JOB_COMPANIES entries like 'greenhouse:gitlab'."""
+    extra = []
+    for entry in filter(None, (e.strip() for e in env("JOB_COMPANIES").split(","))):
+        ats_name, _, board = entry.partition(":")
+        if ats_name not in BOARD_READERS or not board:
+            raise ValueError(f"JOB_COMPANIES entry '{entry}' must look like greenhouse:<board>, lever:<company> "
+                             "or ashby:<board>")
+        extra.append((board, ats_name, board))
+    return [*REMOTE_COMPANIES, *extra]
+
+
+def company_post_where(title: str, where: str, remote: bool, plan: SearchPlan) -> str | None:
+    """Location label for a company-board posting worth keeping: a relevant title, and either remote and open
+    to the candidate or located in their country. None = skip."""
+    if title_match(title, plan.titles) == 0:
+        return None
+    if remote and plan.remote and remote_scope_ok(where, plan):
+        if REMOTE_HINT.search(where):
+            return where
+        return f"Remote ({where})" if where else "Remote"
+    if plan.location and plan.location.lower() in where.lower():
+        return where
+    return None
+
+
+def _greenhouse(name: str, board: str, plan: SearchPlan) -> list[JobLead]:
+    leads = []
+    for j in _get(GREENHOUSE.format(board)).json()["jobs"]:
+        where = (j.get("location") or {}).get("name", "")
+        label = company_post_where(j.get("title", ""), where, bool(REMOTE_HINT.search(where)), plan)
+        if label:  # the list has no descriptions; fetch them only for postings worth keeping
+            content = _get(f"{GREENHOUSE.format(board)}/{j['id']}").json().get("content", "")
+            leads.append(JobLead(url=j["absolute_url"], title=j["title"], company=name, location=label,
+                                 source="companies", text=html_to_text(content)))
+    return leads
+
+
+def _lever(name: str, board: str, plan: SearchPlan) -> list[JobLead]:
+    leads = []
+    for j in _get(LEVER.format(board), mode="json").json():
+        cats = j.get("categories") or {}
+        where = ", ".join(cats.get("allLocations") or [cats.get("location") or ""])
+        remote = j.get("workplaceType") == "remote" or bool(REMOTE_HINT.search(where))
+        label = company_post_where(j.get("text", ""), where, remote, plan)
+        if label:
+            sections = [f"{s.get('text', '')}\n{html_to_text(s.get('content', ''))}" for s in j.get("lists") or []]
+            text = "\n\n".join([j.get("descriptionPlain", ""), *sections, j.get("additionalPlain", "")])
+            leads.append(JobLead(url=j["hostedUrl"], title=j["text"], company=name, location=label,
+                                 source="companies", text=text.strip()))
+    return leads
+
+
+def _ashby(name: str, board: str, plan: SearchPlan) -> list[JobLead]:
+    leads = []
+    for j in _get(ASHBY.format(board)).json()["jobs"]:
+        if j.get("isListed") is False:
+            continue
+        places = [j.get("location") or "", *(s.get("location", "") for s in j.get("secondaryLocations") or [])]
+        where = ", ".join(p for p in places if p)
+        kind = (j.get("workplaceType") or "").lower()
+        remote = kind == "remote" or (bool(j.get("isRemote")) and kind not in ("hybrid", "onsite"))
+        label = company_post_where(j.get("title", ""), where, remote, plan)
+        if label:
+            text = j.get("descriptionPlain") or html_to_text(j.get("descriptionHtml", ""))
+            leads.append(JobLead(url=j["jobUrl"], title=j["title"], company=name, location=label,
+                                 source="companies", text=text))
+    return leads
+
+
+BOARD_READERS: dict[str, Callable[[str, str, SearchPlan], list[JobLead]]] = {
+    "greenhouse": _greenhouse, "lever": _lever, "ashby": _ashby}
+
+
+def companies(plan: SearchPlan) -> list[JobLead]:
+    """Job boards of remote-first employers (Greenhouse, Lever and Ashby public APIs): relevant titles that are
+    remote and open to the candidate, or in their country. A board that fails is skipped."""
+    boards = company_boards()
+
+    def read(entry: tuple[str, str, str]) -> list[JobLead] | Exception:
+        name, ats_name, board = entry
+        try:
+            return BOARD_READERS[ats_name](name, board, plan)
+        except Exception as e:  # noqa: BLE001 - one moved or closed board must not hide the others
+            return e
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(read, boards))
+    if results and all(isinstance(r, Exception) for r in results):
+        raise RuntimeError(f"no company board could be read ({results[0]})")
+    return [lead for r in results if not isinstance(r, Exception) for lead in r]
+
+
 SOURCES: dict[str, Callable[[SearchPlan], list[JobLead]]] = {
     "linkedin": linkedin, "jobstreet": jobstreet, "glints": glints, "kalibrr": kalibrr,
     "ats": ats, "remotive": remotive, "remoteok": remoteok, "weworkremotely": weworkremotely,
     "realworkfromanywhere": realworkfromanywhere, "workingnomads": workingnomads, "hackernews": hackernews,
+    "himalayas": himalayas, "companies": companies,
 }
 
 
